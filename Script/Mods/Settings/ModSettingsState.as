@@ -23,6 +23,7 @@ namespace ModSettings
     const FConsoleVariable HotDepositEnabled("WitchspireMod.HotDeposit.Enabled", true);
     const FConsoleVariable HotDepositRangeMeters("WitchspireMod.HotDeposit.RangeMeters", int(20));
     const FConsoleVariable HotDepositIncludeHotbar("WitchspireMod.HotDeposit.IncludeHotbar", false);
+    const FConsoleVariable HotDepositNotify("WitchspireMod.HotDeposit.Notify", true);
 
     // What the last hot-deposit press did, so the settings menu can show it.
     // On-screen debug text (Print) is compiled out of this Shipping build, and

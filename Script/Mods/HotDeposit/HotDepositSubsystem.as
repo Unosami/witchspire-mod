@@ -180,5 +180,47 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         // parameters are filled in by the engine and don't appear in the
         // signature script sees.
         System::PrintString(f"[WitchspireMod] Hot deposit: {Summary}", false, true);
+
+        // Only on a press that actually stored something. A press that stored
+        // nothing is the common case for a second press in a row, and the
+        // banner queues rather than replaces - announcing those would stack up
+        // three seconds of "nothing happened" in front of the player.
+        if (ItemsStored > 0 && ModSettings::HotDepositNotify.GetBool())
+            ShowBanner(ItemsStored);
+    }
+
+    /**
+     * The game's own on-screen message banner, the same four steps
+     * ANewAreaUITrigger::ShowText uses: ask the manager, fill a plain-text
+     * payload, and show it locally.
+     *
+     * KeyItem rather than Location as the message type - both only fill a text
+     * block in the same switcher, but Location is the "entered a new area" title
+     * the player already sees regularly, and borrowing it would read as a false
+     * area change. Swapping the type is a one-word change if the other styling
+     * turns out to look better.
+     *
+     * LocalShowOnScreenMessage, not BroadcastAddOnScreenMessage: tidying your
+     * own inventory isn't news to the rest of the server, and broadcasting is a
+     * UFUNCTION(Server) round trip.
+     */
+    private void ShowBanner(int ItemsStored)
+    {
+        AOnScreenMessageManager ScreenMessageManager = AGameManager::Get(AOnScreenMessageManager);
+        if (ScreenMessageManager == nullptr)
+            return;
+
+        FString Message = f"Deposited {ItemsStored} items to nearby chests";
+        if (ItemsStored == 1)
+            Message = "Deposited 1 item to nearby chests";
+
+        FOnScreenMessageRequest Request;
+        Request.MessageType = EScreenMessageType::KeyItem;
+
+        FOnScreenMessageRequestPayload_PlainText Payload;
+        Payload.Text = FText::FromString(Message);
+        Request.Payload.InitializeAs(Payload);
+
+        ScreenMessageManager.LocalShowOnScreenMessage(Request);
     }
 }

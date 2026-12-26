@@ -145,6 +145,10 @@ class UModSettingsWindow : UImGuiDebugMenuWindow
         if (ImGui::Checkbox("Store from the hotbar too", bIncludeHotbar))
             ModSettings::HotDepositIncludeHotbar.SetBool(bIncludeHotbar);
 
+        bool bNotify = ModSettings::HotDepositNotify.GetBool();
+        if (ImGui::Checkbox("Show an on-screen message after a deposit", bNotify))
+            ModSettings::HotDepositNotify.SetBool(bNotify);
+
         const FString LastResult = ModSettings::HotDepositLastResult.GetString();
         if (!LastResult.IsEmpty())
             ImGui::TextDisabled(f"Last press: {LastResult}");
