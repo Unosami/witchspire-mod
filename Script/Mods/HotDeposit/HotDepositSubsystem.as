@@ -29,6 +29,7 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
     private bool bDepositPending = false;
     private int PendingItemsBefore = 0;
     private int PendingItemsStored = 0;
+    private int PendingStacksStored = 0;
     private int PendingChestsInRange = 0;
 
     UFUNCTION(BlueprintOverride)
@@ -74,8 +75,9 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         PendingChestsInRange = Chests.Num();
 
         PendingItemsStored = 0;
+        PendingStacksStored = 0;
         for (AChestActor Chest : Chests)
-            PendingItemsStored += StoreSimilarInto(PlayerInventory, Chest.GetInventory(), FirstSlot, LastSlot);
+            StoreSimilarInto(PlayerInventory, Chest.GetInventory(), FirstSlot, LastSlot);
 
         bDepositPending = true;
     }
@@ -100,20 +102,17 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
 
         const int ItemsAfter = CountAllItems(Player.InventoryComp);
         const int ItemsStored = PendingItemsStored;
+        const int StacksStored = PendingStacksStored;
 
-        // Both numbers go in the log unconditionally: this count has been wrong
-        // three times now, and the raw figures are what settle it. ItemsStored
-        // is tallied from the transfers themselves; the inventory totals either
-        // side are only here to be compared against it.
         FString Summary;
         if (PendingChestsInRange == 0)
             Summary = "no chests in range";
         else if (ItemsStored <= 0)
             Summary = f"nothing matched in the {PendingChestsInRange} chest(s) in range";
         else
-            Summary = f"stored {ItemsStored} item(s) across {PendingChestsInRange} chest(s) in range";
+            Summary = f"stored {ItemsStored} item(s) in {StacksStored} stack(s) across {PendingChestsInRange} chest(s) in range";
 
-        LogLine(f"Hot deposit: {Summary} (transfers moved {PendingItemsStored}, inventory {PendingItemsBefore} -> {ItemsAfter})");
+        LogLine(f"Hot deposit: {Summary} (inventory {PendingItemsBefore} -> {ItemsAfter})");
         ModSettings::HotDepositLastResult.SetString(Summary);
 
         // Only on a press that actually stored something. A press that stored
@@ -121,7 +120,7 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         // queues rather than replaces - announcing those would stack up three
         // seconds of "nothing happened" in front of the player.
         if (ItemsStored > 0 && ModSettings::HotDepositNotify.GetBool())
-            ShowBanner(ItemsStored);
+            ShowBanner(ItemsStored, StacksStored);
     }
 
     /**
@@ -169,7 +168,11 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
     }
 
     /**
-     * Returns how many items this chest actually took.
+     * Stores into one chest, adding what moved to PendingItemsStored and the
+     * stacks it emptied out of the player's inventory to PendingStacksStored.
+     * Accumulated into members rather than returned through out-parameters,
+     * which would need a primitive by-reference argument - something no script
+     * in the game's own tree does.
      *
      * Counted from each stack as it is transferred rather than by diffing the
      * inventory afterwards. A stack's StackSize updates synchronously - the
@@ -178,10 +181,10 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
      * list back has reported no change at all, in the same tick and a frame
      * later, on both the player's side and the chest's.
      */
-    private int StoreSimilarInto(UInventoryComponent PlayerInventory, UInventoryComponent ChestInventory, int FirstSlot, int LastSlot)
+    private void StoreSimilarInto(UInventoryComponent PlayerInventory, UInventoryComponent ChestInventory, int FirstSlot, int LastSlot)
     {
         if (ChestInventory == nullptr)
-            return 0;
+            return;
 
         TArray<FGameplayTag> ChestItemTypes = ChestInventory.GetAllItemTypes();
 
@@ -213,11 +216,20 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             // Either the whole stack was relocated into the chest - in which
             // case everything it held went, merged or not - or part of it was
             // merged away and the shortfall is what moved.
+            const bool bRelocated = (Stack.GetOwningInventory() == ChestInventory);
             int MovedFromStack = SizeBefore - Stack.GetStackSize();
-            if (Stack.GetOwningInventory() == ChestInventory)
+            if (bRelocated)
                 MovedFromStack = SizeBefore;
 
+            // A slot only comes free if the stack left outright. Topping up a
+            // stack the chest already had moves items without freeing anything,
+            // which is exactly why the message counts stacks and not items.
+            const bool bSlotFreed = bRelocated || Stack.GetStackSize() <= 0;
+
             Stored += MovedFromStack;
+            PendingItemsStored += MovedFromStack;
+            if (bSlotFreed)
+                PendingStacksStored++;
 
             if (ModSettings::HotDepositDebug.GetBool())
             {
@@ -242,8 +254,6 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             const int FreeSlots = ChestInventory.GetEmptySlotCount();
             LogLine(f"  {ChestName}: holds {TypeCount} type(s), {FreeSlots} free slot(s), player offered {StackCount} stack(s), {Matched} matched, {Stored} stored");
         }
-
-        return Stored;
     }
 
     // Every item in an inventory, slot ranges and all. GetAllItemStacks() is the
@@ -277,7 +287,7 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
      * own inventory isn't news to the rest of the server, and broadcasting is a
      * UFUNCTION(Server) round trip.
      */
-    private void ShowBanner(int ItemsStored)
+    private void ShowBanner(int ItemsStored, int StacksStored)
     {
         AOnScreenMessageManager ScreenMessageManager = AGameManager::Get(AOnScreenMessageManager);
         if (ScreenMessageManager == nullptr)
@@ -286,9 +296,20 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             return;
         }
 
-        FString Message = f"Deposited {ItemsStored} items to nearby chests";
-        if (ItemsStored == 1)
-            Message = "Deposited 1 item to nearby chests";
+        // Stacks, because that is how many inventory slots just came free.
+        FString Message = f"Deposited {StacksStored} stacks to nearby chests";
+        if (StacksStored == 1)
+            Message = "Deposited 1 stack to nearby chests";
+
+        // A press can move items without freeing a slot, by topping up stacks a
+        // chest already had. "0 stacks" would read as nothing having happened,
+        // so those fall back to reporting the items.
+        if (StacksStored <= 0)
+        {
+            Message = f"Topped up nearby chests with {ItemsStored} items";
+            if (ItemsStored == 1)
+                Message = "Topped up nearby chests with 1 item";
+        }
 
         FOnScreenMessageRequest Request;
         Request.MessageType = EScreenMessageType::KeyItem;

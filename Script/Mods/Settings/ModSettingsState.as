@@ -20,6 +20,14 @@ namespace ModSettings
     const FConsoleVariable CraftingMinButtonEnabled("WitchspireMod.Crafting.MinButtonEnabled", true);
     const FConsoleVariable CraftingUiDebugEnabled("WitchspireMod.Crafting.LogQuantityUi", false);
 
+    // Passive Skill Effects (Script/Mods/PassiveSkills). Turning this off strips
+    // the gameplay effects off every player within half a second and makes the
+    // farming, sprint and witchcraft hooks no-ops, so the game plays vanilla
+    // again without a restart.
+    const FConsoleVariable PassiveSkillsEnabled("WitchspireMod.PassiveSkills.Enabled", true);
+    const FConsoleVariable PassiveSkillsTooltips("WitchspireMod.PassiveSkills.Tooltips", true);
+    const FConsoleVariable PassiveSkillsDebug("WitchspireMod.PassiveSkills.LogDetail", false);
+
     const FConsoleVariable HotDepositEnabled("WitchspireMod.HotDeposit.Enabled", true);
     const FConsoleVariable HotDepositRangeMeters("WitchspireMod.HotDeposit.RangeMeters", int(20));
     const FConsoleVariable HotDepositIncludeHotbar("WitchspireMod.HotDeposit.IncludeHotbar", false);

@@ -26,6 +26,7 @@ class UModSettingsWindow : UImGuiDebugMenuWindow
         ImGui::Spacing();
 
         DrawKeybinds();
+        DrawPassiveSkills();
         DrawHotDeposit();
         DrawAutoRun();
         DrawCrafting();
@@ -127,6 +128,61 @@ class UModSettingsWindow : UImGuiDebugMenuWindow
     //=========================================================================
     // Features
     //=========================================================================
+
+    private void DrawPassiveSkills()
+    {
+        if (!ImGui::CollapsingHeader("Passive skill effects", EImGuiTreeNodeFlags::DefaultOpen))
+            return;
+
+        bool bEnabled = ModSettings::PassiveSkillsEnabled.GetBool();
+        if (ImGui::Checkbox("Give every player skill a passive effect", bEnabled))
+            ModSettings::PassiveSkillsEnabled.SetBool(bEnabled);
+
+        bool bTooltips = ModSettings::PassiveSkillsTooltips.GetBool();
+        if (ImGui::Checkbox("Explain each skill on hover in the character menus", bTooltips))
+            ModSettings::PassiveSkillsTooltips.SetBool(bTooltips);
+
+        bool bDebug = ModSettings::PassiveSkillsDebug.GetBool();
+        if (ImGui::Checkbox("Log skill effects to Hercules.log (diagnostic)", bDebug))
+            ModSettings::PassiveSkillsDebug.SetBool(bDebug);
+
+        DrawPassiveSkillSummary();
+        ImGui::Spacing();
+    }
+
+    // What the local player is getting right now, straight from their skill
+    // levels - the same text the in-game tooltips show, so this doubles as a way
+    // to check the mod is actually reading the levels it thinks it is.
+    private void DrawPassiveSkillSummary()
+    {
+        APlayerCharacter Player = Game::GetLocalPlayer();
+        if (Player == nullptr || Player.PlayerSkillsComp == nullptr)
+        {
+            ImGui::TextDisabled("No player in this world yet.");
+            return;
+        }
+
+        if (!ImGui::CollapsingHeader("Current bonuses"))
+            return;
+
+        const UPlayerSkillsDataAsset Settings = Player.PlayerSkillsComp.SkillTemplates;
+        if (Settings == nullptr)
+            return;
+
+        for (const FPlayerSkillTemplate& Template : Settings.SkillTemplates)
+        {
+            const int Level = PassiveSkills::GetSkillLevel(Player, Template.PlayerSkillTag.GetTagName());
+            const FString Name = Template.Name.ToString();
+            ImGui::Text(f"{Name} (level {Level})");
+
+            // ImGui::Text is printf-style, so a literal per-cent sign in the
+            // description has to be doubled before it gets there.
+            FString Description = PassiveSkills::GetSkillEffectDescription(Template.PlayerSkillTag.GetTagName(), Level, Player.AbilityComp);
+            Description = Description.Replace("%", "%%");
+            Description = Description.Replace("\n", " ");
+            ImGui::TextDisabled(f"    {Description}");
+        }
+    }
 
     private void DrawHotDeposit()
     {

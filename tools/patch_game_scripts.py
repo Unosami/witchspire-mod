@@ -29,6 +29,161 @@ BACKUP_DIR_NAME = "WitchspireModBackups"
 # path relative to Hercules/Script -> list of (anchor, replacement) pairs.
 # Every anchor must appear exactly once in the pristine file.
 PATCHES = {
+    # ---- Passive skill effects (Script/Mods/PassiveSkills) -----------------
+    # Most of that mod is gameplay effects on attributes the game already has,
+    # applied from a world subsystem with no hooks at all. These five cover the
+    # parts with no attribute behind them.
+    "Gameplay/Interaction/Interactions/Interaction_Harvestable.as": [
+        # Farming: extra harvests from a plant, one roll per tier the skill has
+        # opened, on top of the game's own single double-drop roll. GrantLoot is
+        # private to this class, which is why the loop lives here rather than in
+        # the mod.
+        (
+            "        const float DoubleDropChance = Player.AbilityComp.GetAttributeCurrentValue(DoubleDropChanceAttribute, 0);\n",
+            "        // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "        // Farming skill: extra produce from a plant. Rolls separately from,\n"
+            "        // and stacks with, the double-drop roll below. Plants only - see\n"
+            "        // Mods/PassiveSkills/PassiveSkillEffects.as.\n"
+            "        const int ModExtraHarvests = PassiveSkills::RollExtraHarvests(Player, Context.Interactable.Owner);\n"
+            "        for (int ModHarvest = 0; ModHarvest < ModExtraHarvests; ModHarvest++)\n"
+            "        {\n"
+            "            GrantLoot(Player, LootComponent);\n"
+            "        }\n"
+            "        if (ModExtraHarvests > 0)\n"
+            "        {\n"
+            "            PassiveSkills::PlayExtraHarvestCue(Context.Interactable.Owner, LootComponent);\n"
+            "        }\n"
+            "        // WITCHSPIRE-MOD END\n"
+            "\n"
+            "        const float DoubleDropChance = Player.AbilityComp.GetAttributeCurrentValue(DoubleDropChanceAttribute, 0);\n",
+        ),
+    ],
+    "Core/Crafting/CraftingComponent.as": [
+        # Witchcraft: crafting speed at the Witchcraft Circle. Crafting, cooking
+        # and alchemy each have a UWorkerAttributeSet attribute the station names
+        # itself, so they need no hook; witchcraft has no such attribute. Hooked
+        # here rather than in CalculateCraftingDuration because this is the one
+        # place that knows *who* is crafting.
+        (
+            "            CraftingRequest.CrafterSpeed = (WorkSpeedAttribute.IsValid() ? AbilityComp.GetAttributeCurrentValue(WorkSpeedAttribute, 0) : 0);\n",
+            "            CraftingRequest.CrafterSpeed = (WorkSpeedAttribute.IsValid() ? AbilityComp.GetAttributeCurrentValue(WorkSpeedAttribute, 0) : 0);\n"
+            "            // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "            CraftingRequest.CrafterSpeed += PassiveSkills::GetWitchcraftSpeedBonus(this, CrafterInventory.Owner);\n"
+            "            // WITCHSPIRE-MOD END\n",
+        ),
+    ],
+    "Core/Movement/MovementModes/HercGroundMovementMode.as": [
+        # Endurance: sprint speed. Sprint speed is a script constant rather than
+        # an attribute, so there is nothing for a gameplay effect to modify. Both
+        # ends of a connection scale by the same number - skill levels are
+        # replicated - so the move still predicts cleanly.
+        (
+            "            const FVector TargetVelocity = MoveInput * MovementSettings::Sprint::HorizontalSpeed;\n",
+            "            // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "            const float ModSprintSpeed = MovementSettings::Sprint::HorizontalSpeed * PassiveSkills::GetSprintSpeedScale(MoverComponent.Owner);\n"
+            "            const FVector TargetVelocity = MoveInput * ModSprintSpeed;\n"
+            "            // WITCHSPIRE-MOD END\n",
+        ),
+    ],
+    "Gameplay/Attributes/GameplayEffectCalculation/GameplayEffectDamageCalculation.as": [
+        # Logging / Mining when a gathering tool is used as a weapon. The two
+        # attributes behind those skills are keyed by what is being hit
+        # (Effect.Type.Resource.*), so they already cover chopping and mining
+        # and do nothing for a sickle swung at something alive. Sits beside the
+        # wand and spellblade bonuses because it is the same kind of bonus,
+        # folded into the same modifier.
+        (
+            "            else if (ItemStack.IsSpellblade())\n"
+            "            {\n"
+            "                const float SpellbladeModifier = PlayerInstigator.AbilityComp.GetAttributeCurrentValue(UPlayerModifierAttributeSet::GetSpellbladeDamageAttribute(), 1);\n"
+            "                DamageDealtModifier += SpellbladeModifier - 1;\n"
+            "            }\n"
+            "        }\n",
+            "            else if (ItemStack.IsSpellblade())\n"
+            "            {\n"
+            "                const float SpellbladeModifier = PlayerInstigator.AbilityComp.GetAttributeCurrentValue(UPlayerModifierAttributeSet::GetSpellbladeDamageAttribute(), 1);\n"
+            "                DamageDealtModifier += SpellbladeModifier - 1;\n"
+            "            }\n"
+            "            // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "            else\n"
+            "            {\n"
+            "                DamageDealtModifier += PassiveSkills::GetToolCombatDamageBonus(ItemStack, PlayerInstigator, EffectTypeTag);\n"
+            "            }\n"
+            "            // WITCHSPIRE-MOD END\n"
+            "        }\n",
+        ),
+    ],
+    # "which skill is feeding this number" on the attribute rows, in both
+    # character menus. The game's own tooltip for these rows is switched off in
+    # shipped code - UpdateTooltip() is commented out over a crash - and only
+    # ever listed item sources anyway, so this is a separate, plain tooltip and
+    # leaves the game's anchor untouched. It goes on BackgroundButton because
+    # that is the widget the cursor actually lands on.
+    "UserInterface/CharacterPanel/CharacterPanelWidget.as": [
+        (
+            "        Value.SetColorAndOpacity(Color);\n",
+            "        Value.SetColorAndOpacity(Color);\n"
+            "\n"
+            "        // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "        PassiveSkills::ApplyAttributeTooltip(this, AbilityComp, Attribute, BackgroundButton, Value);\n"
+            "        // WITCHSPIRE-MOD END\n",
+        ),
+    ],
+    "UserInterface/CharacterEquipment/CharacterEquipmentStatWidget.as": [
+        (
+            "        ValueChange.SetColorAndOpacity(Color);\n",
+            "        ValueChange.SetColorAndOpacity(Color);\n"
+            "\n"
+            "        // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "        PassiveSkills::ApplyAttributeTooltip(this, AbilityComp, Attribute, BackgroundButton, Value);\n"
+            "        // WITCHSPIRE-MOD END\n",
+        ),
+    ],
+    # A line in an item's tooltip when a skill is bolstering it. Placed after
+    # the item's own effect rows and before the early return, so a recipe
+    # preview (which has no item stack) gets it too and the divider logic
+    # further down counts the row.
+    "UserInterface/Inventory/TooltipWidget.as": [
+        (
+            "        if (ItemStack == nullptr)\n"
+            "            return;\n",
+            "        // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "        PassiveSkills::AddItemSkillRows(ItemDefinition, ListView_Attributes, Spacer_Attributes);\n"
+            "        // WITCHSPIRE-MOD END\n"
+            "\n"
+            "        if (ItemStack == nullptr)\n"
+            "            return;\n",
+        ),
+    ],
+    # The same tooltip in both skill lists - the character panel and the
+    # character equipment screen each have their own near-identical widget.
+    # Update() is the right place for both: Init() calls it, and so does every
+    # later skill change, so the tooltip never shows a stale level.
+    "UserInterface/CharacterPanel/CharacterPanelPlayerSkillWidget.as": [
+        (
+            "        Text_Level.SetText(FText::FromString(f\"{SkillProgress.Level}\"));\n"
+            "    }\n",
+            "        Text_Level.SetText(FText::FromString(f\"{SkillProgress.Level}\"));\n"
+            "\n"
+            "        // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "        PassiveSkills::ApplySkillTooltip(this, SkillComp, SkillTemplate, SkillProgress.Level, Text_SkillName, Text_Level, ProgressBar_LevelProgress);\n"
+            "        // WITCHSPIRE-MOD END\n"
+            "    }\n",
+        ),
+    ],
+    "UserInterface/CharacterEquipment/CharacterEquipmentSkillWidget.as": [
+        (
+            "        Text_Level.SetText(FText::FromString(f\"{SkillProgress.Level}\"));\n"
+            "    }\n",
+            "        Text_Level.SetText(FText::FromString(f\"{SkillProgress.Level}\"));\n"
+            "\n"
+            "        // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "        PassiveSkills::ApplySkillTooltip(this, SkillComp, SkillTemplate, SkillProgress.Level, Text_SkillName, Text_Level, ProgressBar_LevelProgress);\n"
+            "        // WITCHSPIRE-MOD END\n"
+            "    }\n",
+        ),
+    ],
+    # ---- Crafting quantity (Script/Mods/CraftingQuantity) ------------------
     "UserInterface/Crafting/Workstations/WorkstationWidget.as": [
         # 1. The widgets this mod adds to the quantity row.
         (
