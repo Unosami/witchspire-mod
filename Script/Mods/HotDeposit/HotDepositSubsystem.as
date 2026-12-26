@@ -28,6 +28,7 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
     // during them - see FinishPendingDeposit for why.
     private bool bDepositPending = false;
     private int PendingItemsBefore = 0;
+    private int PendingItemsStored = 0;
     private int PendingChestsInRange = 0;
 
     UFUNCTION(BlueprintOverride)
@@ -72,8 +73,9 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         PendingItemsBefore = CountAllItems(PlayerInventory);
         PendingChestsInRange = Chests.Num();
 
+        PendingItemsStored = 0;
         for (AChestActor Chest : Chests)
-            StoreSimilarInto(PlayerInventory, Chest.GetInventory(), FirstSlot, LastSlot);
+            PendingItemsStored += StoreSimilarInto(PlayerInventory, Chest.GetInventory(), FirstSlot, LastSlot);
 
         bDepositPending = true;
     }
@@ -97,10 +99,12 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             return;
 
         const int ItemsAfter = CountAllItems(Player.InventoryComp);
-        const int ItemsStored = PendingItemsBefore - ItemsAfter;
+        const int ItemsStored = PendingItemsStored;
 
-        // The totals go in the log unconditionally: this count has now been
-        // wrong twice, and the raw numbers are what settle it.
+        // Both numbers go in the log unconditionally: this count has been wrong
+        // three times now, and the raw figures are what settle it. ItemsStored
+        // is tallied from the transfers themselves; the inventory totals either
+        // side are only here to be compared against it.
         FString Summary;
         if (PendingChestsInRange == 0)
             Summary = "no chests in range";
@@ -109,7 +113,7 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         else
             Summary = f"stored {ItemsStored} item(s) across {PendingChestsInRange} chest(s) in range";
 
-        LogLine(f"Hot deposit: {Summary} (inventory {PendingItemsBefore} -> {ItemsAfter})");
+        LogLine(f"Hot deposit: {Summary} (transfers moved {PendingItemsStored}, inventory {PendingItemsBefore} -> {ItemsAfter})");
         ModSettings::HotDepositLastResult.SetString(Summary);
 
         // Only on a press that actually stored something. A press that stored
@@ -164,14 +168,25 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         }
     }
 
-    private void StoreSimilarInto(UInventoryComponent PlayerInventory, UInventoryComponent ChestInventory, int FirstSlot, int LastSlot)
+    /**
+     * Returns how many items this chest actually took.
+     *
+     * Counted from each stack as it is transferred rather than by diffing the
+     * inventory afterwards. A stack's StackSize updates synchronously - the
+     * game's own MergeIntoExistingStacks reads it straight back after calling
+     * Transfer - whereas every attempt to measure this by reading the inventory
+     * list back has reported no change at all, in the same tick and a frame
+     * later, on both the player's side and the chest's.
+     */
+    private int StoreSimilarInto(UInventoryComponent PlayerInventory, UInventoryComponent ChestInventory, int FirstSlot, int LastSlot)
     {
         if (ChestInventory == nullptr)
-            return;
+            return 0;
 
         TArray<FGameplayTag> ChestItemTypes = ChestInventory.GetAllItemTypes();
 
         int Matched = 0;
+        int Stored = 0;
 
         // Snapshotting the slots matters: each transfer rewrites the inventory
         // this list came from.
@@ -186,11 +201,30 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
 
             Matched++;
 
+            const int SizeBefore = Stack.GetStackSize();
+            const int RoomFor = ChestInventory.GetAvailableItemCapacity(Stack.GetItemDefinition());
+
             // The game's own "put this stack in that inventory" path (the
             // SmartTransferItemStack mixin in Gameplay/Inventory): it tops up
             // matching stacks first and only then claims a free slot, so a full
             // chest still absorbs whatever fits into what it already holds.
             ChestInventory.SmartTransferItemStack(Stack);
+
+            // Either the whole stack was relocated into the chest - in which
+            // case everything it held went, merged or not - or part of it was
+            // merged away and the shortfall is what moved.
+            int MovedFromStack = SizeBefore - Stack.GetStackSize();
+            if (Stack.GetOwningInventory() == ChestInventory)
+                MovedFromStack = SizeBefore;
+
+            Stored += MovedFromStack;
+
+            if (ModSettings::HotDepositDebug.GetBool())
+            {
+                const FName ItemName = Stack.GetItemTag().GetTagName();
+                const int SizeAfter = Stack.GetStackSize();
+                LogLine(f"    {ItemName}: had {SizeBefore}, chest had room for {RoomFor}, left with {SizeAfter}, counted {MovedFromStack} moved");
+            }
         }
 
         if (ModSettings::HotDepositDebug.GetBool())
@@ -205,8 +239,11 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
 
             const int TypeCount = ChestItemTypes.Num();
             const int StackCount = Stacks.Num();
-            LogLine(f"  {ChestName}: holds {TypeCount} item type(s), player offered {StackCount} stack(s), {Matched} matched");
+            const int FreeSlots = ChestInventory.GetEmptySlotCount();
+            LogLine(f"  {ChestName}: holds {TypeCount} type(s), {FreeSlots} free slot(s), player offered {StackCount} stack(s), {Matched} matched, {Stored} stored");
         }
+
+        return Stored;
     }
 
     // Every item in an inventory, slot ranges and all. GetAllItemStacks() is the
