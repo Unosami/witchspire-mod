@@ -28,6 +28,12 @@ namespace ModSettings
     const FConsoleVariable PassiveSkillsTooltips("WitchspireMod.PassiveSkills.Tooltips", true);
     const FConsoleVariable PassiveSkillsDebug("WitchspireMod.PassiveSkills.LogDetail", false);
 
+    // Read off UPlayerSkillsComponent::MaxLevel by the subsystem once a player
+    // exists, so the Bonding curve can be pinned to the real top of the track
+    // rather than an assumed 100. Readable from the console to see what this
+    // install actually caps skills at.
+    const FConsoleVariable PassiveSkillsMaxLevel("WitchspireMod.PassiveSkills.MaxSkillLevel", int(100));
+
     const FConsoleVariable HotDepositEnabled("WitchspireMod.HotDeposit.Enabled", true);
     const FConsoleVariable HotDepositRangeMeters("WitchspireMod.HotDeposit.RangeMeters", int(20));
     const FConsoleVariable HotDepositIncludeHotbar("WitchspireMod.HotDeposit.IncludeHotbar", false);

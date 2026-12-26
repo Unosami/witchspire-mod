@@ -65,6 +65,96 @@ namespace PassiveSkills
     // from one place.
     const float PercentPerLevel = 0.01f;
 
+    /**
+     * Bonding is the one skill specified by where it ends up rather than by a
+     * rate: nothing at level 1, and enough percentage points of spirit
+     * lingering chance at the cap that the hardest familiar in the game
+     * reaches certainty with the strongest incense, and only with it.
+     *
+     * The lingering roll is (familiarChance x multipliers) + skillPoints, so
+     * the two levers are independent and the endpoint solves directly:
+     *
+     *     hardest 0.02 x difficulty 1.0 x luminaries 1.3 x Shimmering 25  = 65%
+     *     + BondingPointsAtMaxLevel                                       = 35%
+     *                                                                     = 100%
+     *
+     * Everything vanilla offers is in that first line, so certainty needs the
+     * lot: the best incense, every Spirit Charmer, and the skill at its cap.
+     * Drop any one of them and it falls short - Rich Incense instead of
+     * Shimmering is 87%, and one Spirit Charmer short is 95%.
+     *
+     * The incense multipliers are measured from the item definitions (the F1
+     * menu's "Log bonding incense values" button): x10 Simple, x15 Potent, x20
+     * Rich, x25 Shimmering.
+     */
+    const float StrongestIncenseMultiplier = 25.0f;
+
+    /**
+     * The lingering chance of the hardest familiar there is, before the
+     * difficulty preset scales it.
+     *
+     * Measured, not taken from UFamiliarAttributeSet's 0.05 default - that
+     * default is overridden, and the real figure is 0.02 with the difficulty
+     * multiplier sitting at 1.0. Birch Bird, Lamloof and Granloof all rolled
+     * exactly 0.020. Rare variants (Celestial, Shifty) carry passive effects
+     * that push their chance *up*, never down - one Lamloof rolled 0.520 - so
+     * the plain species value is the floor. If some familiar somewhere is
+     * stingier, the roll log shows a smaller figure and this is the number to
+     * lower.
+     */
+    const float HardestFamiliarLingerChance = 0.02f;
+
+    /**
+     * The ceiling on the player's own Lingering_Element from vanilla sources.
+     *
+     * Three "Spirit Charmer" progression unlocks feed it
+     * (PU_LingerChance1/2/3, all gated on PlayerSkill.Bonding, all applying
+     * GE_StatusEffect_LingerChance_Additive), and a measured value of 1.100
+     * with some of them taken puts each at +0.1 - so 1.3 with all three.
+     *
+     * Estimated, not proven: the unlock magnitudes are floats inside
+     * Oodle-compressed assets and their own descriptions are qualitative
+     * ("Spirits have a slightly larger chance to linger"). The roll log prints
+     * this attribute on every kill, so a fully-unlocked character confirms or
+     * corrects it in one line - and if item or familiar passives turn out to
+     * feed it as well, the ceiling is higher and this is the number to raise.
+     */
+    const float MaxLuminaryLingerMultiplier = 1.3f;
+
+    /**
+     * Where the skill tops out: whatever is left to certainty once the hardest
+     * familiar has been multiplied by the best incense in the game.
+     *
+     * The difficulty multiplier is read live rather than baked in, so changing
+     * difficulty re-centres the curve instead of silently breaking it - it
+     * scales the familiar's side of the sum and nothing else.
+     *
+     * One honest limit: a player's own Lingering_Element from Luminaries
+     * multiplies the familiar's side too, and it grows with progression. The
+     * figure below is solved for a player with none, so with Luminaries the
+     * pair overshoots certainty rather than landing on it - which costs
+     * nothing, since a roll cannot be more than certain - and weaker incenses
+     * close on 100% as those Luminaries accumulate. No constant can hold the
+     * line against an input that keeps growing.
+     */
+    float GetBondingPointsAtMaxLevel()
+    {
+        const float DifficultyScale = CVar::Familiars::LingeringChanceMultiplier.Float;
+        const float VanillaShare = HardestFamiliarLingerChance * DifficultyScale
+                                 * MaxLuminaryLingerMultiplier * StrongestIncenseMultiplier;
+
+        // Shout if vanilla already reaches certainty on its own: the skill then
+        // has nothing left to add and clamps to zero, which is indistinguishable
+        // from the mod being switched off. That is exactly how a wrong constant
+        // here hid itself once already - the difficulty multiplier was taken to
+        // be 0.4 when it is 1.0, and the skill silently stopped contributing.
+        if (VanillaShare >= 1.0f && ModSettings::PassiveSkillsDebug.GetBool())
+            LogLine(f"bonding: vanilla already reaches certainty ({VanillaShare:.3f}) - the skill has no room and is contributing nothing. Check HardestFamiliarLingerChance against the roll log.");
+
+        return Math::Clamp(1.0f - VanillaShare, 0.0f, 1.0f);
+    }
+
+
     // Farming: a new harvest roll every this many levels, each starting at
     // FarmingPercentPerLevel and climbing by the same amount every level after.
     const int FarmingLevelsPerTier = 10;
@@ -95,11 +185,19 @@ namespace PassiveSkills
         return 0;
     }
 
-    // The magnitude for an AddBase modifier on an attribute whose neutral value
-    // is 0 or 1: the bonus itself, as a fraction.
+    /**
+     * The magnitude for an AddBase modifier on an attribute whose neutral value
+     * is 0 or 1: the bonus itself, as a fraction.
+     *
+     * Counted from level 1, not from zero. A skill starts the game at level 1
+     * and nothing has been earned yet at that point, so level 1 is the baseline
+     * and the first percent arrives at level 2. Farming is the exception and
+     * does not go through here - its tiers are pinned to absolute levels (the
+     * first at 10), which already allows for the same thing.
+     */
     float GetAdditiveBonus(int Level)
     {
-        return PercentPerLevel * float(Math::Max(Level, 0));
+        return PercentPerLevel * float(Math::Max(Level - 1, 0));
     }
 
     // The magnitude for a MultiplyAdditive modifier. The engine sums these with
@@ -109,11 +207,56 @@ namespace PassiveSkills
         return 1.0f + GetAdditiveBonus(Level);
     }
 
-    // What a skill's bonus reads as in a tooltip. Level and percent happen to be
-    // the same number at 1% per level, but only because of that constant.
-    int GetBonusPercent(int Level)
+    /**
+     * Where this skill level sits on the straight line from nothing at level 1
+     * to BondingPointsAtMaxLevel at the cap.
+     *
+     * The cap is read rather than assumed: UPlayerSkillsComponent::MaxLevel is
+     * an EditDefaultsOnly property, so the player blueprint can set it to
+     * anything, and AddXP hard-clamps both level and XP once it is reached.
+     * The subsystem copies the live value into a console variable, which also
+     * makes it answerable from the console.
+     */
+    float GetBondingBonus(int Level)
     {
-        return Math::FloorToInt(GetAdditiveBonus(Level) * 100.0f + 0.5f);
+        const int MaxLevel = GetMaxSkillLevel();
+        const int LevelsGained = Math::Clamp(Level - 1, 0, MaxLevel - 1);
+        return GetBondingPointsAtMaxLevel() * float(LevelsGained) / float(MaxLevel - 1);
+    }
+
+    // Never below 2, so the division above cannot blow up on a nonsense value.
+    int GetMaxSkillLevel()
+    {
+        return Math::Max(ModSettings::PassiveSkillsMaxLevel.GetInt(), 2);
+    }
+
+    // What that works out to per level, for the tooltip's rate line.
+    FString GetBondingRateLabel()
+    {
+        const float PerLevel = GetBondingPointsAtMaxLevel() * 100.0f / float(GetMaxSkillLevel() - 1);
+        return f"{PerLevel:.2f}";
+    }
+
+    // The bonus for any skill, as a fraction. The only place that knows which
+    // skills run at which rate.
+    float GetSkillBonus(const FName& TagName, int Level)
+    {
+        if (TagName == TagBonding)
+            return GetBondingBonus(Level);
+
+        return GetAdditiveBonus(Level);
+    }
+
+    // The same thing as display text. Bonding moves in halves so it needs a
+    // decimal; everything else lands on whole numbers and reads better without.
+    FString GetSkillPercentLabel(const FName& TagName, int Level)
+    {
+        const float Percent = GetSkillBonus(TagName, Level) * 100.0f;
+        if (TagName == TagBonding)
+            return f"{Percent:.1f}";
+
+        const int Whole = Math::RoundToInt(Percent);
+        return f"{Whole}";
     }
 
     /**
@@ -294,6 +437,191 @@ namespace PassiveSkills
     }
 
     //=========================================================================
+    // Bonding - the lingering roll
+    //=========================================================================
+
+    /**
+     * The chance a dying wild familiar leaves a spirit, with the Bonding skill's
+     * contribution added *outside* the incense multiplier.
+     *
+     * Vanilla rolls `(FamiliarChance + SuccessiveFailBonus) * Lingering_Element`,
+     * so anything a skill puts inside those parentheses gets multiplied by an
+     * incense along with the base - and since the base is ~1% while an incense
+     * is worth x10 or more, the skill's points ended up dominating the result
+     * whenever one was burning. There is no attribute that lands after the
+     * multiply, so the sum is computed here instead:
+     *
+     *     (FamiliarChance + SuccessiveFailBonus) * Lingering_Element + SkillPoints
+     *
+     * which keeps the two levers independent. The skill is worth exactly its
+     * own percentage with no incense, an incense is worth exactly its multiple
+     * of the familiar's own chance with no skill, and only the two together
+     * reach certainty.
+     *
+     * SuccessiveFailBonus stays inside the parentheses where the game put it -
+     * that is the game's own pity mechanic and not this mod's to move.
+     *
+     * Not clamped: a sum over 1 already rolls as certain, and leaving it raw
+     * means the log shows how much headroom a combination actually has.
+     */
+    float GetLingerChance(AActor Player, ANPCBase Familiar, float FamiliarChance, float SuccessiveFailBonus, float IncenseMultiplier)
+    {
+        const float Vanilla = (FamiliarChance + SuccessiveFailBonus) * IncenseMultiplier;
+        if (!ModSettings::PassiveSkillsEnabled.GetBool())
+            return Vanilla;
+
+        const int Level = GetSkillLevel(Player, TagBonding);
+        const float Points = GetBondingBonus(Level);
+        const float Total = Vanilla + Points;
+
+        if (ModSettings::PassiveSkillsDebug.GetBool())
+        {
+            // The variant is named because it is what moves the familiar's own
+            // chance: a rare variant's passive effects can raise it far above
+            // the species default, and that is the one figure in this sum the
+            // mod has no say over.
+            const FString Variant = GetFamiliarVariantName(Familiar);
+            const float DifficultyScale = CVar::Familiars::LingeringChanceMultiplier.Float;
+            // The multiplier handed to the roll is the generic Lingering_Element
+            // times the element-specific one, so the generic is logged beside it
+            // - that is the part Spirit Charmers feed, and the one this mod's
+            // endpoint is solved against.
+            const float Generic = GetPlayerLingerMultiplier(Player);
+            LogLine(f"linger roll [{Variant}]: familiar {FamiliarChance:.3f} (difficulty x{DifficultyScale:.2f}) + pity {SuccessiveFailBonus:.3f}, x {IncenseMultiplier:.3f} (luminaries x{Generic:.3f} incl. element and any incense) = {Vanilla:.3f}, + Bonding {Level} worth {Points:.3f} -> {Total:.3f}");
+        }
+
+        return Total;
+    }
+
+    // The player's generic Lingering_Element, which is what the Spirit Charmer
+    // unlocks raise. The roll is handed this times an element-specific
+    // multiplier, so the two are logged separately.
+    float GetPlayerLingerMultiplier(AActor Player)
+    {
+        APlayerCharacter PlayerCharacter = Cast<APlayerCharacter>(Player);
+        if (PlayerCharacter == nullptr || PlayerCharacter.AbilityComp == nullptr)
+            return 1.0f;
+
+        return PlayerCharacter.AbilityComp.GetAttributeCurrentValue(UPlayerBondingAttributeSet::GetLingering_ElementAttribute(), 1);
+    }
+
+    // Celestial and Shifty are the game's two rare rolls on a wild familiar
+    // (UFamiliarComponent: 0.5% and 10%), each carrying its own passive effects.
+    FString GetFamiliarVariantName(ANPCBase Familiar)
+    {
+        if (Familiar == nullptr || Familiar.FamiliarComp == nullptr)
+            return "unknown";
+
+        const bool bCelestial = Familiar.FamiliarComp.IsCelestial();
+        const bool bShifty = Familiar.FamiliarComp.IsShifty();
+
+        if (bCelestial && bShifty)
+            return "shifty celestial";
+        if (bCelestial)
+            return "celestial";
+        if (bShifty)
+            return "shifty";
+
+        return "ordinary";
+    }
+
+    /**
+     * Logs every item in the game that carries a bonding status effect, with
+     * the multipliers it applies - which is how to find out what each incense
+     * tier is actually worth without owning one.
+     *
+     * The numbers printed in game can't be compared between tiers:
+     * UStatusEffectEntry_Bonding::GetLocalizedText formats its raw
+     * LingeringModifier into "+{0}% Bonding chance", so a x10 multiplier
+     * displays as "+10%" and the bonding multiplier isn't shown at all. These
+     * are the values the roll actually uses.
+     *
+     * Read straight off the item definitions through UItemSubsystem, so it
+     * needs no item, no recipe and no console - every definition is loaded
+     * whether or not the player has ever seen one.
+     */
+    void LogBondingItems()
+    {
+        UItemSubsystem ItemSubsystem = UItemSubsystem::Get();
+        if (ItemSubsystem == nullptr)
+        {
+            LogLine("bonding items: no item subsystem in this world");
+            return;
+        }
+
+        int Found = 0;
+        for (auto Item : ItemSubsystem.Items)
+        {
+            const UItemDefinition ItemDef = Item.Value;
+            if (ItemDef == nullptr)
+                continue;
+
+            const UItemFragment_StatusEffects StatusFrag = ItemDef.GetFragment(UItemFragment_StatusEffects);
+            if (StatusFrag == nullptr)
+                continue;
+
+            for (const FStatusEffect& Effect : StatusFrag.Effects)
+            {
+                for (UStatusEffectEntry Entry : Effect.Effects)
+                {
+                    UStatusEffectEntry_Bonding Bonding = Cast<UStatusEffectEntry_Bonding>(Entry);
+                    if (Bonding == nullptr)
+                        continue;
+
+                    Found++;
+                    const FName ItemTag = Item.Key.GetTagName();
+                    const FString DisplayName = ItemDef.DisplayName.ToString();
+                    const float Linger = Bonding.LingeringModifier;
+                    const float Bond = Bonding.BondingModifier;
+                    const float Duration = Effect.Duration;
+                    LogLine(f"bonding item {ItemTag} \"{DisplayName}\": lingering x{Linger:.3f}, bonding x{Bond:.3f}, {Duration:.0f}s");
+                }
+            }
+        }
+
+        if (Found == 0)
+            LogLine("bonding items: none found - no item definition carries a bonding status effect");
+    }
+
+    //=========================================================================
+    // Bonding - verifying the bond roll
+    //=========================================================================
+
+    /**
+     * Writes one line per bonding attempt to Hercules.log, so the Bonding
+     * skill's effect can actually be checked rather than guessed at.
+     *
+     * Worth knowing what the numbers mean. The roll is
+     * `Math::RandChance(BondingChance, BondingModifier)`, i.e. the familiar's
+     * own chance *multiplied* by the player's - the two-argument RandChance is
+     * the same multiplier form the game uses for Luck. So this skill scales
+     * whatever the familiar's chance already is; it does not add percentage
+     * points. UFamiliarAttributeSet::BondingChance defaults to 1.0, and a base
+     * of 100% cannot be improved on, so the bonus only bites on familiars whose
+     * data puts that below 1.
+     *
+     * The other half of the funnel is a separate roll this mod does not touch:
+     * ANPCBase::TryLingering decides whether a dying wild familiar leaves a
+     * spirit to bond with at all, off UFamiliarAttributeSet::LingeringChance
+     * (base 0.05) scaled by the player's Lingering_Element. The game ships its
+     * own log for that one - `Herc.Familiars.PrintLingeringResults 1`.
+     */
+    void LogBondingRoll(AActor Interactor, float BaseChance, float Modifier, bool bSuccess)
+    {
+        if (!ModSettings::PassiveSkillsDebug.GetBool())
+            return;
+
+        const int Level = GetSkillLevel(Interactor, TagBonding);
+        const FString Percent = GetSkillPercentLabel(TagBonding, Level);
+        const float Effective = BaseChance * Modifier;
+        const FString Outcome = bSuccess ? "bonded" : "failed";
+
+        LogLine(f"bonding roll: familiar base {BaseChance:.2f} x player modifier {Modifier:.2f} = {Effective:.2f} -> {Outcome}");
+        LogLine(f"  of that modifier, Bonding level {Level} contributes +{Percent}% (a base of 1.00 cannot be improved on)");
+        LogLine(f"  the skill's real work is on the lingering roll - see Herc.Familiars.PrintLingeringResults 1");
+    }
+
+    //=========================================================================
     // Farming - extra harvests from a plant
     //=========================================================================
 
@@ -418,27 +746,90 @@ namespace PassiveSkills
         if (Seed == nullptr)
             Seed = HoverTargetC;
 
-        SetTooltipOnEntryTree(Seed, Tooltip, bWanted);
+        FString Summary = "";
+        SetTooltipOnEntryTree(Seed, Tooltip, bWanted, Summary);
 
         if (ModSettings::PassiveSkillsDebug.GetBool())
         {
             const FName WidgetClassName = Widget.GetClass().GetName();
             const FString SkillName = Template.Name.ToString();
-            LogLine(f"tooltip set on {WidgetClassName} for {SkillName} (level {Level})");
+            const FString EntryVisibility = GetVisibilityName(Widget.GetVisibility());
+            const bool bHasText = !Tooltip.IsEmpty();
+            const FString TextState = bHasText ? "text" : "empty";
+            LogLine(f"{WidgetClassName}[{EntryVisibility}] {SkillName} lvl {Level} ({TextState}): {Summary}");
+        }
+    }
+
+    /**
+     * Clears the way for the skill list's own tooltips.
+     *
+     * The entries are fine - the log shows all six of their widgets carrying
+     * the tooltip, with the entry root already Visible - but in the inventory's
+     * character panel no tooltip appeared anyway, while the attribute rows two
+     * inches away worked. The difference has to be above the entries:
+     * HitTestInvisible on a container stops Slate descending into its children
+     * at all, so one such ancestor anywhere between the window and the rows
+     * makes every entry unhoverable no matter what is set on it. The attribute
+     * rows escape it because their list sits elsewhere in the hierarchy.
+     *
+     * Lifted to SelfHitTestInvisible rather than Visible: that is the smallest
+     * change that lets the hit test through, and it leaves the container itself
+     * as uninteractive as the designer made it.
+     *
+     * Walked twice because UWidget::GetParent() stays inside one widget tree -
+     * from the list up to the character panel's own root, and then from the
+     * panel widget up through whatever embeds it.
+     */
+    void MakeSkillListHoverable(UWidget SkillList, UUserWidget OwningWidget)
+    {
+        if (!ModSettings::PassiveSkillsTooltips.GetBool())
+            return;
+
+        FString Summary = "";
+        LiftHitTestBlockers(SkillList, Summary);
+        Summary += "| ";
+        LiftHitTestBlockers(OwningWidget, Summary);
+
+        if (ModSettings::PassiveSkillsDebug.GetBool())
+            LogLine(f"skill list hover chain: {Summary}");
+    }
+
+    void LiftHitTestBlockers(UWidget Start, FString& OutSummary)
+    {
+        UWidget Current = Start;
+        for (int Steps = 0; Steps < 24; Steps++)
+        {
+            if (Current == nullptr)
+                return;
+
+            const FName CurrentClassName = Current.GetClass().GetName();
+            const FString Before = GetVisibilityName(Current.GetVisibility());
+            OutSummary += f"{CurrentClassName}[{Before}] ";
+
+            if (Current.GetVisibility() == ESlateVisibility::HitTestInvisible)
+                Current.SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+
+            Current = Current.GetParent();
         }
     }
 
     // Walks from a widget somewhere inside an entry out to the entry's root
-    // panel, then over the whole subtree.
-    void SetTooltipOnEntryTree(UWidget Seed, const FText& Tooltip, bool bMakeHoverable)
+    // panel, then over the whole subtree. OutSummary collects what was walked
+    // and how each piece was set up, for the debug log - the only way to see
+    // inside a widget blueprint from here.
+    void SetTooltipOnEntryTree(UWidget Seed, const FText& Tooltip, bool bMakeHoverable, FString& OutSummary)
     {
         if (Seed == nullptr)
+        {
+            OutSummary += "<no seed widget>";
             return;
+        }
 
         // GetParent() stays inside one widget tree - the tree's root returns
         // null rather than crossing into the widget that owns it - so this
         // cannot escape the entry and tooltip the whole list.
         UWidget Root = Seed;
+        int StepsUp = 0;
         for (int Steps = 0; Steps < 16; Steps++)
         {
             UPanelWidget Parent = Root.GetParent();
@@ -446,15 +837,21 @@ namespace PassiveSkills
                 break;
 
             Root = Parent;
+            StepsUp++;
         }
 
-        SetTooltipOnSubtree(Root, Tooltip, bMakeHoverable, 0);
+        OutSummary += f"up {StepsUp}: ";
+        SetTooltipOnSubtree(Root, Tooltip, bMakeHoverable, 0, OutSummary);
     }
 
-    void SetTooltipOnSubtree(UWidget Target, const FText& Tooltip, bool bMakeHoverable, int Depth)
+    void SetTooltipOnSubtree(UWidget Target, const FText& Tooltip, bool bMakeHoverable, int Depth, FString& OutSummary)
     {
         if (Target == nullptr || Depth > 12)
             return;
+
+        const FName TargetClassName = Target.GetClass().GetName();
+        const FString Before = GetVisibilityName(Target.GetVisibility());
+        OutSummary += f"{TargetClassName}[{Before}] ";
 
         SetTooltipOn(Target, Tooltip, bMakeHoverable);
 
@@ -463,7 +860,24 @@ namespace PassiveSkills
             return;
 
         for (UWidget Child : Panel.GetAllChildren())
-            SetTooltipOnSubtree(Child, Tooltip, bMakeHoverable, Depth + 1);
+            SetTooltipOnSubtree(Child, Tooltip, bMakeHoverable, Depth + 1, OutSummary);
+    }
+
+    // Short names for the log. A widget only takes part in hit testing, and so
+    // only resolves a tooltip, when this reads "Visible".
+    FString GetVisibilityName(ESlateVisibility Visibility)
+    {
+        if (Visibility == ESlateVisibility::Visible)
+            return "Visible";
+        if (Visibility == ESlateVisibility::Collapsed)
+            return "Collapsed";
+        if (Visibility == ESlateVisibility::Hidden)
+            return "Hidden";
+        if (Visibility == ESlateVisibility::HitTestInvisible)
+            return "HitTestInvisible";
+        if (Visibility == ESlateVisibility::SelfHitTestInvisible)
+            return "SelfHitTestInvisible";
+        return "?";
     }
 
     void SetTooltipOn(UWidget Target, const FText& Tooltip, bool bMakeHoverable)
@@ -515,6 +929,27 @@ namespace PassiveSkills
         return f" (+{Flat} total)";
     }
 
+    /**
+     * The same parenthetical for attributes that already hold a fraction of
+     * their own - "+23% spirit lingering chance (+27% total)".
+     *
+     * Unlike GetFlatSuffix this reports the attribute's whole current value,
+     * not just this mod's share, because that value is additive and shared: the
+     * game's own successive-fail mechanic stacks into the same attribute, so
+     * the total is what the next roll will actually use.
+     */
+    FString GetAdditivePercentSuffix(UHercAbilityComponent AbilityComp, const FGameplayAttribute& Attribute)
+    {
+        if (AbilityComp == nullptr)
+            return "";
+
+        const int Total = Math::RoundToInt(AbilityComp.GetAttributeCurrentValue(Attribute, 0) * 100.0f);
+        if (Total <= 0)
+            return "";
+
+        return f" (+{Total}% total)";
+    }
+
     // Broom speeds are held in centimetres per second, so this one reads in
     // metres rather than as a raw attribute value.
     FString GetBroomSpeedSuffix(UHercAbilityComponent AbilityComp, int Level)
@@ -534,56 +969,61 @@ namespace PassiveSkills
     // menus say exactly the same thing.
     FString GetSkillEffectDescription(const FName& TagName, int Level, UHercAbilityComponent AbilityComp = nullptr)
     {
-        const int Percent = GetBonusPercent(Level);
+        const FString Percent = GetSkillPercentLabel(TagName, Level);
 
         if (TagName == TagWands)
-            return f"+{Percent}% wand damage.\n+1% per level.";
+            return f"+{Percent}% wand damage.\n+1% per level after the first.";
 
         if (TagName == TagSpellblades)
-            return f"+{Percent}% spellblade damage.\n+1% per level.";
+            return f"+{Percent}% spellblade damage.\n+1% per level after the first.";
 
         if (TagName == TagLogging)
-            return f"+{Percent}% damage to trees and other logging resources, and the same bonus to a sickle used as a weapon.\n+1% per level.";
+            return f"+{Percent}% damage to trees and other logging resources, and the same bonus to a sickle used as a weapon.\n+1% per level after the first.";
 
         if (TagName == TagMining)
-            return f"+{Percent}% damage to ore and other mining resources, and the same bonus to a pickaxe used as a weapon.\n+1% per level.";
+            return f"+{Percent}% damage to ore and other mining resources, and the same bonus to a pickaxe used as a weapon.\n+1% per level after the first.";
 
         if (TagName == TagFarming)
             return GetFarmingDescription(Level);
 
         if (TagName == TagBuilding)
-            return f"{Percent}% chance to place a building piece without paying for it.\n+1% per level.";
+            return f"{Percent}% chance to place a building piece without paying for it.\n+1% per level after the first.";
 
         if (TagName == TagCrafting)
-            return f"+{Percent}% crafting speed.\n+1% per level.";
+            return f"+{Percent}% crafting speed.\n+1% per level after the first.";
 
         if (TagName == TagEndurance)
-            return f"+{Percent}% sprint speed.\n+1% per level.";
+            return f"+{Percent}% sprint speed.\n+1% per level after the first.";
 
         if (TagName == TagVitality)
         {
             const FString Health = GetFlatSuffix(AbilityComp, UHealthAttributeSet::GetMaxHealthAttribute(), Level);
-            return f"+{Percent}% maximum health{Health}.\n+1% per level.";
+            return f"+{Percent}% maximum health{Health}.\n+1% per level after the first.";
         }
 
         if (TagName == TagFlying)
         {
             const FString Speed = GetBroomSpeedSuffix(AbilityComp, Level);
             const FString Power = GetFlatSuffix(AbilityComp, UBroomAttributeSet::GetMaxPowerAttribute(), Level);
-            return f"+{Percent}% broom speed{Speed} and +{Percent}% boost power{Power}, so you fly faster and boost for longer.\n+1% per level.";
+            return f"+{Percent}% broom speed{Speed} and +{Percent}% boost power{Power}, so you fly faster and boost for longer.\n+1% per level after the first.";
         }
 
         if (TagName == TagBonding)
-            return f"+{Percent}% chance of a successful bonding.\n+1% per level.";
+        {
+            const FString Rate = GetBondingRateLabel();
+            const int MaxLevel = GetMaxSkillLevel();
+            const int AtMax = Math::RoundToInt(GetBondingPointsAtMaxLevel() * 100.0f);
+            return f"+{Percent}% spirit lingering chance, added on top of any incense.\n+{Rate}% per level after the first, reaching +{AtMax}% at level {MaxLevel}.";
+        }
 
         if (TagName == TagCooking)
-            return f"+{Percent}% cooking speed.\n+1% per level.";
+            return f"+{Percent}% cooking speed.\n+1% per level after the first.";
 
         if (TagName == TagAlchemy)
-            return f"+{Percent}% alchemy speed.\n+1% per level.";
+            return f"+{Percent}% alchemy speed.\n+1% per level after the first.";
 
         if (TagName == TagWitchcraft)
-            return f"+{Percent}% crafting speed at the Witchcraft Circle.\n+1% per level.";
+            return f"+{Percent}% crafting speed at the Witchcraft Circle.\n+1% per level after the first.";
 
         return "";
     }
@@ -691,10 +1131,14 @@ namespace PassiveSkills
             return "";
 
         const int Level = GetSkillLevel(AbilityComp.Owner, SkillTagName);
-        if (Level <= 0)
+
+        // Nothing earned yet - a skill sitting at level 1 gets no row rather
+        // than a row reading "+0%".
+        if (GetSkillBonus(SkillTagName, Level) <= 0.0f)
             return "";
 
-        const int Percent = GetBonusPercent(Level);
+        const FString Percent = GetSkillPercentLabel(SkillTagName, Level);
+
         const FString SkillName = GetSkillDisplayName(SkillTagName);
 
         // Attributes this mod scales rather than adds to can restate the
@@ -748,16 +1192,89 @@ namespace PassiveSkills
     //=========================================================================
 
     /**
-     * Adds a line to an item's tooltip when a skill is bolstering what the item
-     * does: wand and spellblade damage, a gathering tool's damage, a broom's
-     * speed.
+     * Folds a weapon skill's bonus into the tooltip's damage line, so it reads
+     * "142 +(13) Damage" rather than adding a sentence of its own underneath.
+     *
+     * The line is rebuilt rather than appended to, so the bonus lands beside the
+     * number instead of after the word: the game's format string is
+     * "{0} Damage", and feeding it "142 +(13)" puts everything in the right
+     * order and keeps the text localisable.
+     *
+     * The bonus itself is not applied here - it is already on the player, from
+     * the gameplay effects and the damage-calculation hook. This only shows it.
+     * `BaseDamage` is the figure the game just worked out for this item level,
+     * so the increase shown is of that weapon's own damage.
+     */
+    void AppendWeaponSkillDamage(UCommonTextBlock DamageText, const UItemDefinition ItemDefinition, int BaseDamage)
+    {
+        if (DamageText == nullptr || ItemDefinition == nullptr)
+            return;
+
+        if (!ModSettings::PassiveSkillsEnabled.GetBool() || !ModSettings::PassiveSkillsTooltips.GetBool())
+            return;
+
+        APlayerCharacter Player = Game::GetLocalPlayer();
+        if (Player == nullptr)
+            return;
+
+        const FName SkillTagName = GetSkillTagForItem(ItemDefinition);
+        if (!IsDamageSkill(SkillTagName))
+        {
+            if (ModSettings::PassiveSkillsDebug.GetBool())
+            {
+                const FName ItemName = ItemDefinition.GetName();
+                LogLine(f"weapon damage line: {ItemName} resolved to skill {SkillTagName} - not a damage skill, left alone");
+            }
+            return;
+        }
+
+        const int Level = GetSkillLevel(Player, SkillTagName);
+        const float Gain = float(BaseDamage) * GetSkillBonus(SkillTagName, Level);
+
+        // Weapon damage is a small number - UActionSettings works it out as
+        // max(2, 1 + ItemLevel^1.15), so a level 10 weapon is 15 - and a modest
+        // skill percentage of that rounds to zero. Showing "(+0)" would be
+        // worse than showing the fraction, so under 1 keeps a decimal.
+        const int Whole = Math::RoundToInt(Gain);
+        FString GainText = f"{Whole}";
+        if (Whole < 1)
+            GainText = f"{Gain:.1f}";
+
+        if (ModSettings::PassiveSkillsDebug.GetBool())
+        {
+            const FName SkillName = SkillTagName;
+            LogLine(f"weapon damage line: base {BaseDamage}, {SkillName} level {Level}, gain {Gain:.2f} -> (+{GainText})");
+        }
+
+        if (Gain <= 0.05f)
+            return;
+
+        const FString Combined = f"{BaseDamage} (+{GainText})";
+        DamageText.SetText(FText::Format(Localization::UserInterface::Tooltip_DamageText, FText::FromString(Combined)));
+    }
+
+    /**
+     * The skills whose bonus folds into the tooltip's damage line.
+     *
+     * Wands and spellblades only. Sickles and pickaxes are affected by Logging
+     * and Mining just as much, but they carry no damage line to fold into -
+     * that line comes from an equipment fragment the tools don't have - so they
+     * take a row of their own from AddItemSkillRows instead.
+     */
+    bool IsDamageSkill(const FName& SkillTagName)
+    {
+        return SkillTagName == TagWands
+            || SkillTagName == TagSpellblades;
+    }
+
+    /**
+     * A row for the skills that bolster an item but have no damage line to fold
+     * into: gathering tools, which show no damage at all, and brooms, whose
+     * speed and boost power a damage figure would say nothing about.
      *
      * Written as a row in the tooltip's own attribute list (the same
      * UTooltipAttributeInfo rows the item's gameplay effects use) so it is
      * styled like the rest of the tooltip rather than bolted on underneath.
-     *
-     * The bonus itself is not applied here - it is already on the player, from
-     * the gameplay effects and the damage-calculation hook. This only says so.
      */
     void AddItemSkillRows(const UItemDefinition ItemDefinition, UCommonListView AttributeList, UWidget AttributeSpacer)
     {
@@ -772,14 +1289,14 @@ namespace PassiveSkills
             return;
 
         const FName SkillTagName = GetSkillTagForItem(ItemDefinition);
-        if (SkillTagName.IsNone())
+        if (SkillTagName.IsNone() || IsDamageSkill(SkillTagName))
             return;
 
         const int Level = GetSkillLevel(Player, SkillTagName);
-        if (Level <= 0)
+        if (GetSkillBonus(SkillTagName, Level) <= 0.0f)
             return;
 
-        const int Percent = GetBonusPercent(Level);
+        const FString Percent = GetSkillPercentLabel(SkillTagName, Level);
         const FString SkillName = GetSkillDisplayName(SkillTagName);
         const FString What = GetItemSkillSubject(SkillTagName);
 

@@ -85,6 +85,38 @@ PATCHES = {
             "            // WITCHSPIRE-MOD END\n",
         ),
     ],
+    # The lingering roll, rebuilt so the Bonding skill's points land outside the
+    # incense multiplier instead of inside it. Vanilla multiplies the whole
+    # bracket, and with a ~1% familiar base against an incense worth x10 or more
+    # that made the skill the dominant term whenever one was burning. See
+    # PassiveSkills::GetLingerChance.
+    #
+    # The game's own debug print a few lines below still shows the vanilla
+    # product; the mod logs the real figure next to it.
+    "Core/Character/NPCBase.as": [
+        (
+            "        const bool bLingerResult = Math::RandChance(LingeringChance + SuccessiveFailBonus, LingeringChanceModifier) || CVar::Familiars::AlwaysLinger.GetBool();\n",
+            "        // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "        const float ModLingerChance = PassiveSkills::GetLingerChance(MaxLingeringChancePlayer, this, LingeringChance, SuccessiveFailBonus, LingeringChanceModifier);\n"
+            "        const bool bLingerResult = Math::RandChance(ModLingerChance) || CVar::Familiars::AlwaysLinger.GetBool();\n"
+            "        // WITCHSPIRE-MOD END\n",
+        ),
+    ],
+    # Logs what a bonding attempt actually rolled. The Bonding skill scales the
+    # familiar's own chance rather than adding to it, and the familiar's base is
+    # often already 1.0, so "is this doing anything" is not answerable by feel -
+    # see PassiveSkills::LogBondingRoll. Hoisting the roll into a local changes
+    # nothing: || already short-circuits in the same order.
+    "Gameplay/Bonding/BondingSpirit.as": [
+        (
+            "            if (Math::RandChance(BondingChance, BondingModifier) || CVar::Familiars::AlwaysBond.GetBool())\n",
+            "            // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "            const bool bModBondRoll = Math::RandChance(BondingChance, BondingModifier) || CVar::Familiars::AlwaysBond.GetBool();\n"
+            "            PassiveSkills::LogBondingRoll(Interactor, BondingChance, BondingModifier, bModBondRoll);\n"
+            "            if (bModBondRoll)\n"
+            "            // WITCHSPIRE-MOD END\n",
+        ),
+    ],
     "Gameplay/Attributes/GameplayEffectCalculation/GameplayEffectDamageCalculation.as": [
         # Logging / Mining when a gathering tool is used as a weapon. The two
         # attributes behind those skills are keyed by what is being hit
@@ -113,6 +145,22 @@ PATCHES = {
             "        }\n",
         ),
     ],
+    # Let the hit test reach the skill list at all. The entries carry their own
+    # tooltips (below), but a HitTestInvisible container anywhere above them
+    # stops Slate descending into the rows, which is what kept the inventory's
+    # character panel silent while its attribute rows worked.
+    "UserInterface/CharacterEquipment/CharacterEquipmentWidget.as": [
+        (
+            "            TileView_PlayerSkill.AddItem(SlotInfo);\n"
+            "        }\n",
+            "            TileView_PlayerSkill.AddItem(SlotInfo);\n"
+            "        }\n"
+            "\n"
+            "        // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "        PassiveSkills::MakeSkillListHoverable(TileView_PlayerSkill, this);\n"
+            "        // WITCHSPIRE-MOD END\n",
+        ),
+    ],
     # "which skill is feeding this number" on the attribute rows, in both
     # character menus. The game's own tooltip for these rows is switched off in
     # shipped code - UpdateTooltip() is commented out over a crash - and only
@@ -120,6 +168,18 @@ PATCHES = {
     # leaves the game's anchor untouched. It goes on BackgroundButton because
     # that is the widget the cursor actually lands on.
     "UserInterface/CharacterPanel/CharacterPanelWidget.as": [
+        # Both hunks for this file live under one key - a second dict entry for
+        # the same path would silently replace this one.
+        (
+            "            TileView_PlayerSkill.AddItem(SlotInfo);\n"
+            "        }\n",
+            "            TileView_PlayerSkill.AddItem(SlotInfo);\n"
+            "        }\n"
+            "\n"
+            "        // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "        PassiveSkills::MakeSkillListHoverable(TileView_PlayerSkill, this);\n"
+            "        // WITCHSPIRE-MOD END\n",
+        ),
         (
             "        Value.SetColorAndOpacity(Color);\n",
             "        Value.SetColorAndOpacity(Color);\n"
@@ -139,11 +199,24 @@ PATCHES = {
             "        // WITCHSPIRE-MOD END\n",
         ),
     ],
-    # A line in an item's tooltip when a skill is bolstering it. Placed after
-    # the item's own effect rows and before the early return, so a recipe
-    # preview (which has no item stack) gets it too and the divider logic
-    # further down counts the row.
+    # An item's tooltip, when a skill is bolstering what the item does.
     "UserInterface/Inventory/TooltipWidget.as": [
+        # Both hunks under one key - a second dict entry for the same path would
+        # silently replace this one.
+        #
+        # A weapon skill's bonus folds into the damage line itself, beside the
+        # number it modifies.
+        (
+            "            Text_AttributeMain.SetText(FText::Format(Localization::UserInterface::Tooltip_DamageText, AverageDamage));\n",
+            "            Text_AttributeMain.SetText(FText::Format(Localization::UserInterface::Tooltip_DamageText, AverageDamage));\n"
+            "            // WITCHSPIRE-MOD BEGIN (passive skill effects)\n"
+            "            PassiveSkills::AppendWeaponSkillDamage(Text_AttributeMain, ItemDefinition, AverageDamage);\n"
+            "            // WITCHSPIRE-MOD END\n",
+        ),
+        # Skills with no damage line to fold into - brooms - still get a row of
+        # their own. Placed after the item's own effect rows and before the early
+        # return, so a recipe preview (which has no item stack) gets it too and
+        # the divider logic further down counts the row.
         (
             "        if (ItemStack == nullptr)\n"
             "            return;\n",
@@ -322,7 +395,9 @@ def patch_file(script_root, rel_path, hunks):
     if not backup.exists():
         write(backup, original, newline)
     write(target, text, newline)
-    return True, f"patched: {rel_path}"
+    # Hook count included so a hunk going missing - two dict entries for one
+    # path silently collapse into the later one - shows up in the output.
+    return True, f"patched: {rel_path} ({len(hunks)} hook{'s' if len(hunks) != 1 else ''})"
 
 
 def revert_file(script_root, rel_path):

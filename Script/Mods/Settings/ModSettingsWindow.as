@@ -146,6 +146,13 @@ class UModSettingsWindow : UImGuiDebugMenuWindow
         if (ImGui::Checkbox("Log skill effects to Hercules.log (diagnostic)", bDebug))
             ModSettings::PassiveSkillsDebug.SetBool(bDebug);
 
+        // One-shot diagnostic rather than a setting: the values it prints come
+        // from item definitions, not from anything the player can see in game -
+        // an incense's own tooltip prints its multiplier as if it were a
+        // percentage, so the tiers can't be compared without this.
+        if (ImGui::Button("Log bonding incense values to Hercules.log"))
+            PassiveSkills::LogBondingItems();
+
         DrawPassiveSkillSummary();
         ImGui::Spacing();
     }

@@ -34,6 +34,15 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
 
     private bool bWasEnabled = true;
 
+    // Debug-log bookkeeping: the skill cap is logged once per world, and the
+    // bonding attributes whenever they move, so switching an incense on shows up
+    // immediately. Tracked for the local player only - one set of numbers, and
+    // it is the player whose incense is being tested.
+    private bool bLoggedMaxLevel = false;
+    private float LastLingerMultiplier = -1;
+    private float LastLingerPoints = -1;
+    private float LastBondMultiplier = -1;
+
     UFUNCTION(BlueprintOverride)
     void Tick(float DeltaTime)
     {
@@ -105,12 +114,75 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
         if (AbilityComp == nullptr || !AbilityComp.HasInitializedAttributes())
             return;
 
+        PublishMaxSkillLevel(Player);
+        LogBondingAttributes(AbilityComp);
+
         const int LevelTotal = GetTrackedLevelTotal(Player);
         if (LevelTotal == AppliedLevelTotals[Index])
             return;
 
         ApplyEffects(Player, AbilityComp);
         AppliedLevelTotals[Index] = LevelTotal;
+    }
+
+    /**
+     * Copies the game's own skill cap into a console variable, so the Bonding
+     * curve can be pinned to the real top of the track instead of an assumed
+     * 100 - UPlayerSkillsComponent::MaxLevel is an EditDefaultsOnly property
+     * the player blueprint is free to change.
+     *
+     * Written every refresh rather than once: it costs a comparison, and there
+     * is no single moment that is reliably after the component has loaded.
+     */
+    private void PublishMaxSkillLevel(APlayerCharacter Player)
+    {
+        UPlayerSkillsComponent SkillsComp = Player.PlayerSkillsComp;
+        if (SkillsComp == nullptr || SkillsComp.MaxLevel < 2)
+            return;
+
+        if (ModSettings::PassiveSkillsMaxLevel.GetInt() != SkillsComp.MaxLevel)
+            ModSettings::PassiveSkillsMaxLevel.SetInt(SkillsComp.MaxLevel);
+
+        // Logged on the first read rather than only when it differs from the
+        // console variable's default: "no line in the log" is not an answer
+        // anyone should have to interpret.
+        if (bLoggedMaxLevel || !ModSettings::PassiveSkillsDebug.GetBool())
+            return;
+
+        bLoggedMaxLevel = true;
+        const int MaxLevel = SkillsComp.MaxLevel;
+        PassiveSkills::LogLine(f"skill cap read from the game: level {MaxLevel}");
+    }
+
+    /**
+     * Logs the three attributes the bonding funnel runs on, whenever any of them
+     * moves. Enough to see what an incense actually does: it should raise
+     * Lingering_Element (the multiplier), leaving the points this mod adds -
+     * Lingering_SuccessiveFailBonus - untouched, after which the roll is
+     * (familiarBase + points) x multiplier.
+     */
+    private void LogBondingAttributes(UHercAbilityComponent AbilityComp)
+    {
+        if (!ModSettings::PassiveSkillsDebug.GetBool())
+            return;
+
+        if (AbilityComp.Owner != Game::GetLocalPlayer())
+            return;
+
+        const float LingerMultiplier = AbilityComp.GetAttributeCurrentValue(UPlayerBondingAttributeSet::GetLingering_ElementAttribute(), 1);
+        const float LingerPoints = AbilityComp.GetAttributeCurrentValue(UPlayerBondingAttributeSet::GetLingering_SuccessiveFailBonusAttribute(), 0);
+        const float BondMultiplier = AbilityComp.GetAttributeCurrentValue(UPlayerBondingAttributeSet::GetBonding_ElementAttribute(), 1);
+
+        if (Math::IsNearlyEqual(LingerMultiplier, LastLingerMultiplier, 0.0001f)
+            && Math::IsNearlyEqual(LingerPoints, LastLingerPoints, 0.0001f)
+            && Math::IsNearlyEqual(BondMultiplier, LastBondMultiplier, 0.0001f))
+            return;
+
+        LastLingerMultiplier = LingerMultiplier;
+        LastLingerPoints = LingerPoints;
+        LastBondMultiplier = BondMultiplier;
+
+        PassiveSkills::LogLine(f"bonding attributes: Lingering_Element x{LingerMultiplier:.3f}, Lingering_SuccessiveFailBonus +{LingerPoints:.3f}, Bonding_Element x{BondMultiplier:.3f}");
     }
 
     // The sum of every skill level this mod turns into a gameplay effect. Only
@@ -154,8 +226,9 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
         ApplyEffect(AbilityComp, UPassiveSkillGE_AlchemySpeed,
                     PassiveSkills::GetAdditiveBonus(PassiveSkills::GetSkillLevel(Player, PassiveSkills::TagAlchemy)));
 
+        // Bonding runs at half the rate of the rest - see BondingPercentPerLevel.
         ApplyEffect(AbilityComp, UPassiveSkillGE_BondingChance,
-                    PassiveSkills::GetAdditiveBonus(PassiveSkills::GetSkillLevel(Player, PassiveSkills::TagBonding)));
+                    PassiveSkills::GetBondingBonus(PassiveSkills::GetSkillLevel(Player, PassiveSkills::TagBonding)));
 
         ApplyEffect(AbilityComp, UPassiveSkillGE_MaxHealth,
                     PassiveSkills::GetMultiplierBonus(PassiveSkills::GetSkillLevel(Player, PassiveSkills::TagVitality)));
