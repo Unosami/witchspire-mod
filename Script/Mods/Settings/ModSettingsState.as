@@ -14,4 +14,8 @@
 namespace ModSettings
 {
     const FConsoleVariable AutoRunEnabled("WitchspireMod.AutoRun.Enabled", true);
+    const FConsoleVariable BulkCraftingQuantityEnabled("WitchspireMod.Crafting.BulkQuantityEnabled", true);
+    const FConsoleVariable ScaleCraftingQuantityEnabled("WitchspireMod.Crafting.ScaleQuantityEnabled", true);
+    const FConsoleVariable CraftingMinButtonEnabled("WitchspireMod.Crafting.MinButtonEnabled", true);
+    const FConsoleVariable CraftingUiDebugEnabled("WitchspireMod.Crafting.LogQuantityUi", false);
 }
