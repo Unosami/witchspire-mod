@@ -24,9 +24,19 @@
  */
 class UHotDepositSubsystem : UScriptWorldSubsystem
 {
+    // How much the deposit moved is counted a frame after the transfers, not
+    // during them - see FinishPendingDeposit for why.
+    private bool bDepositPending = false;
+    private int PendingItemsBefore = 0;
+    private int PendingChestsInRange = 0;
+
     UFUNCTION(BlueprintOverride)
     void Tick(float DeltaTime)
     {
+        // Before handling a new press, so a held-down key can't lose a count.
+        if (bDepositPending)
+            FinishPendingDeposit();
+
         if (!ModSettings::HotDepositEnabled.GetBool())
             return;
 
@@ -37,10 +47,10 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         if (!ModKeys::WasPressed(PC, ModKeys::ActionHotDeposit))
             return;
 
-        DepositToNearbyChests();
+        StartDeposit();
     }
 
-    private void DepositToNearbyChests()
+    private void StartDeposit()
     {
         APlayerCharacter Player = Game::GetLocalPlayer();
         if (Player == nullptr)
@@ -58,46 +68,56 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         TArray<AChestActor> Chests;
         FindChestsInRange(Player, Chests);
 
-        int ItemsStored = 0;
-        int ChestsFilled = 0;
+        // Read before anything moves, so this one is of settled state.
+        PendingItemsBefore = CountAllItems(PlayerInventory);
+        PendingChestsInRange = Chests.Num();
 
         for (AChestActor Chest : Chests)
-        {
-            UInventoryComponent ChestInventory = Chest.GetInventory();
+            StoreSimilarInto(PlayerInventory, Chest.GetInventory(), FirstSlot, LastSlot);
 
-            // Measured on the receiving chest, not on the player.
-            //
-            // The first version of this counted what the player lost across
-            // slots hotbar..capacity-1 and read zero for deposits that really
-            // happened - confirmed in game, cause never pinned down. A chest's
-            // gain needs no slot arithmetic at all (GetAllItemStacks() is the
-            // whole inventory, unfiltered), so it can't go wrong the same way,
-            // and it is the number the message is about anyway. The diagnostic
-            // below logs both readings if that ever needs settling.
-            const int ChestCountBefore = CountAllItems(ChestInventory);
-            const int PlayerCountBefore = CountAllItems(PlayerInventory);
+        bDepositPending = true;
+    }
 
-            StoreSimilarInto(PlayerInventory, ChestInventory, FirstSlot, LastSlot);
+    /**
+     * Counts what the press moved, one tick after it moved.
+     *
+     * Reading the inventory back in the same tick as the transfers reports no
+     * change at all: a slot-ranged read and the unfiltered GetAllItemStacks()
+     * both came back equal to their baseline, measured on the player's side and
+     * on the receiving chest's, while items had visibly moved into the chest
+     * (confirmed in game twice). The stack list script sees evidently doesn't
+     * settle until the following frame, so the count waits for it.
+     */
+    private void FinishPendingDeposit()
+    {
+        bDepositPending = false;
 
-            const int Gained = CountAllItems(ChestInventory) - ChestCountBefore;
+        APlayerCharacter Player = Game::GetLocalPlayer();
+        if (Player == nullptr || Player.InventoryComp == nullptr)
+            return;
 
-            if (ModSettings::HotDepositDebug.GetBool())
-            {
-                // Both readings, so a wrong number says which call is lying.
-                const int PlayerLost = PlayerCountBefore - CountAllItems(PlayerInventory);
-                const int PlayerLostInRange = CountItemsInSlots(PlayerInventory, FirstSlot, LastSlot);
-                const FName ChestName = Chest.GetName();
-                LogLine(f"{ChestName}: chest gained {Gained}, player total lost {PlayerLost}, player still holds {PlayerLostInRange} in slots {FirstSlot}..{LastSlot}");
-            }
+        const int ItemsAfter = CountAllItems(Player.InventoryComp);
+        const int ItemsStored = PendingItemsBefore - ItemsAfter;
 
-            if (Gained > 0)
-            {
-                ItemsStored += Gained;
-                ChestsFilled++;
-            }
-        }
+        // The totals go in the log unconditionally: this count has now been
+        // wrong twice, and the raw numbers are what settle it.
+        FString Summary;
+        if (PendingChestsInRange == 0)
+            Summary = "no chests in range";
+        else if (ItemsStored <= 0)
+            Summary = f"nothing matched in the {PendingChestsInRange} chest(s) in range";
+        else
+            Summary = f"stored {ItemsStored} item(s) across {PendingChestsInRange} chest(s) in range";
 
-        Report(ItemsStored, ChestsFilled, Chests.Num());
+        LogLine(f"Hot deposit: {Summary} (inventory {PendingItemsBefore} -> {ItemsAfter})");
+        ModSettings::HotDepositLastResult.SetString(Summary);
+
+        // Only on a press that actually stored something. A press that stored
+        // nothing is the common case for a second press in a row, and the banner
+        // queues rather than replaces - announcing those would stack up three
+        // seconds of "nothing happened" in front of the player.
+        if (ItemsStored > 0 && ModSettings::HotDepositNotify.GetBool())
+            ShowBanner(ItemsStored);
     }
 
     /**
@@ -150,8 +170,8 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             return;
 
         TArray<FGameplayTag> ChestItemTypes = ChestInventory.GetAllItemTypes();
-        if (ChestItemTypes.IsEmpty())
-            return;
+
+        int Matched = 0;
 
         // Snapshotting the slots matters: each transfer rewrites the inventory
         // this list came from.
@@ -164,28 +184,29 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             if (!ChestItemTypes.Contains(Stack.GetItemTag()))
                 continue;
 
+            Matched++;
+
             // The game's own "put this stack in that inventory" path (the
             // SmartTransferItemStack mixin in Gameplay/Inventory): it tops up
             // matching stacks first and only then claims a free slot, so a full
             // chest still absorbs whatever fits into what it already holds.
             ChestInventory.SmartTransferItemStack(Stack);
         }
-    }
 
-    // Only for the diagnostic above: the slot-ranged read that got the count
-    // wrong in the first place, kept so the log can show both side by side.
-    private int CountItemsInSlots(UInventoryComponent Inventory, int FirstSlot, int LastSlot)
-    {
-        if (Inventory == nullptr)
-            return 0;
-
-        int Total = 0;
-        for (UItemStack Stack : Inventory.GetAllItemStacksFromSlotsSorted(FirstSlot, LastSlot))
+        if (ModSettings::HotDepositDebug.GetBool())
         {
-            if (Stack != nullptr)
-                Total += Stack.GetStackSize();
+            // Answers "why didn't that chest take anything" - almost always
+            // either the chest holds no types the player has, or the player's
+            // copies are in the hotbar and the hotbar is being skipped.
+            AActor ChestOwner = ChestInventory.GetOwner();
+            FName ChestName = n"<no owner>";
+            if (ChestOwner != nullptr)
+                ChestName = ChestOwner.GetName();
+
+            const int TypeCount = ChestItemTypes.Num();
+            const int StackCount = Stacks.Num();
+            LogLine(f"  {ChestName}: holds {TypeCount} item type(s), player offered {StackCount} stack(s), {Matched} matched");
         }
-        return Total;
     }
 
     // Every item in an inventory, slot ranges and all. GetAllItemStacks() is the
@@ -202,37 +223,6 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
                 Total += Stack.GetStackSize();
         }
         return Total;
-    }
-
-    // Log-only: on-screen debug text is compiled out of this Shipping build. No
-    // world-context argument - Binds.Cache lists one, but __WorldContext
-    // parameters are filled in by the engine and don't appear in the signature
-    // script sees.
-    private void LogLine(const FString& Message)
-    {
-        System::PrintString(f"[WitchspireMod] {Message}", false, true);
-    }
-
-    private void Report(int ItemsStored, int ChestsFilled, int ChestsInRange)
-    {
-        FString Summary;
-        if (ChestsInRange == 0)
-            Summary = "no chests in range";
-        else if (ItemsStored == 0)
-            Summary = f"nothing matched in the {ChestsInRange} chest(s) in range";
-        else
-            Summary = f"stored {ItemsStored} item(s) across {ChestsFilled} of {ChestsInRange} chest(s)";
-
-        ModSettings::HotDepositLastResult.SetString(Summary);
-
-        LogLine(f"Hot deposit: {Summary}");
-
-        // Only on a press that actually stored something. A press that stored
-        // nothing is the common case for a second press in a row, and the
-        // banner queues rather than replaces - announcing those would stack up
-        // three seconds of "nothing happened" in front of the player.
-        if (ItemsStored > 0 && ModSettings::HotDepositNotify.GetBool())
-            ShowBanner(ItemsStored);
     }
 
     /**
@@ -254,7 +244,10 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
     {
         AOnScreenMessageManager ScreenMessageManager = AGameManager::Get(AOnScreenMessageManager);
         if (ScreenMessageManager == nullptr)
+        {
+            LogLine("Hot deposit: no OnScreenMessageManager in this world, banner skipped");
             return;
+        }
 
         FString Message = f"Deposited {ItemsStored} items to nearby chests";
         if (ItemsStored == 1)
@@ -268,5 +261,18 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         Request.Payload.InitializeAs(Payload);
 
         ScreenMessageManager.LocalShowOnScreenMessage(Request);
+
+        // Logged so a missing banner can be told apart from a banner that was
+        // never asked for.
+        LogLine(f"Hot deposit: banner requested - {Message}");
+    }
+
+    // Log-only: on-screen debug text is compiled out of this Shipping build. No
+    // world-context argument - Binds.Cache lists one, but __WorldContext
+    // parameters are filled in by the engine and don't appear in the signature
+    // script sees.
+    private void LogLine(const FString& Message)
+    {
+        System::PrintString(f"[WitchspireMod] {Message}", false, true);
     }
 }
