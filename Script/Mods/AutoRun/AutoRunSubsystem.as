@@ -1,8 +1,8 @@
 /**
- * Proof-of-concept mod: press H to toggle auto-move-forward, press H again
- * (or A/S/D) to cancel. Holding Shift while auto-running sprints, same as
- * holding Shift while actually holding W. Can be disabled entirely from the
- * F1 mod settings menu (see Script/Mods/Settings).
+ * Press H (rebindable) to toggle auto-move-forward; press it again, or A/S/D,
+ * to cancel. Holding Shift while auto-running sprints, same as holding Shift
+ * while actually holding W. Can be disabled entirely from the mod settings menu
+ * (see Script/Mods/Settings).
  *
  * World subsystems are instantiated automatically by the engine for every
  * world, so this file only needs to exist under the Angelscript root for the
@@ -33,7 +33,10 @@ class UAutoRunSubsystem : UScriptWorldSubsystem
                 continue;
             }
 
-            if (PC.WasInputKeyJustPressed(EKeys::H))
+            // Gated so the toggle key isn't read out of a menu or a text box.
+            // Only the toggle is gated, not the movement below: auto-run that is
+            // already on keeps going while a menu is open, as it always has.
+            if (ModKeys::GameplayHotkeysAllowed() && ModKeys::WasPressed(PC, ModKeys::ActionAutoRun))
                 SetAutoRun(Idx, !bAutoRunByPlayerIndex[Idx]);
 
             if (!bAutoRunByPlayerIndex[Idx])
@@ -68,6 +71,12 @@ class UAutoRunSubsystem : UScriptWorldSubsystem
     private void SetAutoRun(int Idx, bool bEnable)
     {
         bAutoRunByPlayerIndex[Idx] = bEnable;
-        Print(bEnable ? "[AutoRun] ON" : "[AutoRun] OFF", Duration = 2.0);
+
+        // Log-only: Print() draws nothing here, since on-screen debug text is
+        // compiled out of this Shipping build.
+        FString State = "off";
+        if (bEnable)
+            State = "on";
+        System::PrintString(f"[WitchspireMod] Auto-run {State}", false, true);
     }
 }

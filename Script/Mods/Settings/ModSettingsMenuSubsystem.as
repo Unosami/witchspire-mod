@@ -1,8 +1,9 @@
 /**
- * Press F1 to open/close the mod settings window. Deliberately independent
- * of the game's own ImGui debug menu (Core/ImGuiDebugMenu), which is gated
- * behind CVar::Cheats::DeveloperMode and nested in a developer-facing menu
- * tree - this is meant to be a normal, always-available player-facing panel.
+ * Opens and closes the mod settings window (F1 by default; rebindable from
+ * inside the window itself). Deliberately independent of the game's own ImGui
+ * debug menu (Core/ImGuiDebugMenu), which is gated behind
+ * CVar::Cheats::DeveloperMode and nested in a developer-facing menu tree - this
+ * is meant to be a normal, always-available player-facing panel.
  */
 class UModSettingsMenuSubsystem : UScriptWorldSubsystem
 {
@@ -15,7 +16,19 @@ class UModSettingsMenuSubsystem : UScriptWorldSubsystem
         if (PC == nullptr || !PC.IsLocalController())
             return;
 
-        if (PC.WasInputKeyJustPressed(EKeys::F1))
+        // Rebinding this key inside the window presses the new key by
+        // definition, and this Tick would read that same press as "close the
+        // window I just rebound". The window raises a one-shot flag for it;
+        // clearing it unconditionally keeps the swallow to a single frame
+        // whichever order the tick and the ImGui draw happen to run in.
+        const bool bSkipThisPress = ModSettings::SettingsMenuKeyJustRebound.GetBool();
+        if (bSkipThisPress)
+            ModSettings::SettingsMenuKeyJustRebound.SetBool(false);
+
+        // Not gated on ModKeys::GameplayHotkeysAllowed: this key has to keep
+        // working while the panel it opened is up, which is exactly when that
+        // check says no.
+        if (!bSkipThisPress && ModKeys::WasPressed(PC, ModKeys::ActionSettingsMenu))
             ToggleMenu(PC.LocalPlayer);
     }
 
@@ -42,12 +55,14 @@ class UModSettingsMenuSubsystem : UScriptWorldSubsystem
 
             Window.OnClosed.AddUFunction(this, n"OnWindowClosed");
             ImGuiModule::SetInputEnabled(true);
+            ModSettings::SettingsMenuOpen.SetBool(true);
         }
         else
         {
             CloseMenu(LocalPlayer);
             UImGuiDebugMenuSubsystem::Hide(LocalPlayer);
             ImGuiModule::SetInputEnabled(false);
+            ModSettings::SettingsMenuOpen.SetBool(false);
         }
     }
 
@@ -62,12 +77,14 @@ class UModSettingsMenuSubsystem : UScriptWorldSubsystem
     }
 
     // Fires if the player closes the window via its own titlebar X instead
-    // of pressing F1 again - keep our state and ImGui input routing in sync.
+    // of pressing the key again - keep our state and ImGui input routing in
+    // sync.
     UFUNCTION()
     private void OnWindowClosed()
     {
         Window = nullptr;
         UImGuiDebugMenuSubsystem::Hide(Game::GetLocalPlayerController().LocalPlayer);
         ImGuiModule::SetInputEnabled(false);
+        ModSettings::SettingsMenuOpen.SetBool(false);
     }
 };
