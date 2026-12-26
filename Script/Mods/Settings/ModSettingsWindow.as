@@ -149,6 +149,10 @@ class UModSettingsWindow : UImGuiDebugMenuWindow
         if (ImGui::Checkbox("Show an on-screen message after a deposit", bNotify))
             ModSettings::HotDepositNotify.SetBool(bNotify);
 
+        bool bHotDepositDebug = ModSettings::HotDepositDebug.GetBool();
+        if (ImGui::Checkbox("Log what each press moved to Hercules.log (diagnostic)", bHotDepositDebug))
+            ModSettings::HotDepositDebug.SetBool(bHotDepositDebug);
+
         const FString LastResult = ModSettings::HotDepositLastResult.GetString();
         if (!LastResult.IsEmpty())
             ImGui::TextDisabled(f"Last press: {LastResult}");

@@ -63,16 +63,36 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
 
         for (AChestActor Chest : Chests)
         {
-            // Counted around each chest rather than read off the item stacks:
-            // a stack that empties into the chest is gone by the time the
-            // transfer returns, and there is nothing left to ask how big it was.
-            const int CountBefore = CountItems(PlayerInventory, FirstSlot, LastSlot);
-            StoreSimilarInto(PlayerInventory, Chest.GetInventory(), FirstSlot, LastSlot);
-            const int Stored = CountBefore - CountItems(PlayerInventory, FirstSlot, LastSlot);
+            UInventoryComponent ChestInventory = Chest.GetInventory();
 
-            if (Stored > 0)
+            // Measured on the receiving chest, not on the player.
+            //
+            // The first version of this counted what the player lost across
+            // slots hotbar..capacity-1 and read zero for deposits that really
+            // happened - confirmed in game, cause never pinned down. A chest's
+            // gain needs no slot arithmetic at all (GetAllItemStacks() is the
+            // whole inventory, unfiltered), so it can't go wrong the same way,
+            // and it is the number the message is about anyway. The diagnostic
+            // below logs both readings if that ever needs settling.
+            const int ChestCountBefore = CountAllItems(ChestInventory);
+            const int PlayerCountBefore = CountAllItems(PlayerInventory);
+
+            StoreSimilarInto(PlayerInventory, ChestInventory, FirstSlot, LastSlot);
+
+            const int Gained = CountAllItems(ChestInventory) - ChestCountBefore;
+
+            if (ModSettings::HotDepositDebug.GetBool())
             {
-                ItemsStored += Stored;
+                // Both readings, so a wrong number says which call is lying.
+                const int PlayerLost = PlayerCountBefore - CountAllItems(PlayerInventory);
+                const int PlayerLostInRange = CountItemsInSlots(PlayerInventory, FirstSlot, LastSlot);
+                const FName ChestName = Chest.GetName();
+                LogLine(f"{ChestName}: chest gained {Gained}, player total lost {PlayerLost}, player still holds {PlayerLostInRange} in slots {FirstSlot}..{LastSlot}");
+            }
+
+            if (Gained > 0)
+            {
+                ItemsStored += Gained;
                 ChestsFilled++;
             }
         }
@@ -152,8 +172,13 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         }
     }
 
-    private int CountItems(UInventoryComponent Inventory, int FirstSlot, int LastSlot)
+    // Only for the diagnostic above: the slot-ranged read that got the count
+    // wrong in the first place, kept so the log can show both side by side.
+    private int CountItemsInSlots(UInventoryComponent Inventory, int FirstSlot, int LastSlot)
     {
+        if (Inventory == nullptr)
+            return 0;
+
         int Total = 0;
         for (UItemStack Stack : Inventory.GetAllItemStacksFromSlotsSorted(FirstSlot, LastSlot))
         {
@@ -161,6 +186,31 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
                 Total += Stack.GetStackSize();
         }
         return Total;
+    }
+
+    // Every item in an inventory, slot ranges and all. GetAllItemStacks() is the
+    // unfiltered list, unlike GetAllItemStacksFromSlotsSorted.
+    private int CountAllItems(UInventoryComponent Inventory)
+    {
+        if (Inventory == nullptr)
+            return 0;
+
+        int Total = 0;
+        for (UItemStack Stack : Inventory.GetAllItemStacks())
+        {
+            if (Stack != nullptr)
+                Total += Stack.GetStackSize();
+        }
+        return Total;
+    }
+
+    // Log-only: on-screen debug text is compiled out of this Shipping build. No
+    // world-context argument - Binds.Cache lists one, but __WorldContext
+    // parameters are filled in by the engine and don't appear in the signature
+    // script sees.
+    private void LogLine(const FString& Message)
+    {
+        System::PrintString(f"[WitchspireMod] {Message}", false, true);
     }
 
     private void Report(int ItemsStored, int ChestsFilled, int ChestsInRange)
@@ -175,11 +225,7 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
 
         ModSettings::HotDepositLastResult.SetString(Summary);
 
-        // Log-only: on-screen debug text is compiled out of this Shipping build.
-        // No world-context argument - Binds.Cache lists one, but __WorldContext
-        // parameters are filled in by the engine and don't appear in the
-        // signature script sees.
-        System::PrintString(f"[WitchspireMod] Hot deposit: {Summary}", false, true);
+        LogLine(f"Hot deposit: {Summary}");
 
         // Only on a press that actually stored something. A press that stored
         // nothing is the common case for a second press in a row, and the
