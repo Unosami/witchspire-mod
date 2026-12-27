@@ -1,0 +1,392 @@
+<#
+.SYNOPSIS
+    Installs the Witchspire mods in this folder into the game.
+
+.DESCRIPTION
+    Two things happen:
+
+      1. Every .as file under Script\Mods is copied into the game's live
+         Hercules\Script\Mods folder. Witchspire recompiles that folder from
+         source on every launch, even in the Shipping build, which is what makes
+         a plain source drop-in work at all.
+
+      2. A handful of small hooks are applied inside the game's own scripts.
+         Angelscript cannot override or monkey-patch an existing class, and the
+         interesting members are protected, so some features have no other way
+         in. Each hook is one or two lines wrapped in WITCHSPIRE-MOD BEGIN/END
+         markers that do nothing but call into a file from step 1. The pristine
+         original of every file touched is copied to
+         Hercules\WitchspireModBackups first, and -Revert puts them all back.
+
+    The hooks live in tools\hooks.json, shared with the Linux installer so the
+    two can't drift apart. An anchor must match the game source exactly once; if
+    a game update moves one, this fails loudly and changes nothing rather than
+    half-applying.
+
+    Safe to re-run: an already-patched file is rolled back to pristine and
+    re-patched, so hooks are refreshed rather than stacked.
+
+.PARAMETER GamePath
+    The Witchspire install folder - the one containing "Hercules". Found
+    automatically from Steam when omitted.
+
+.PARAMETER Revert
+    Remove the mods and restore every game file from its backup.
+
+.PARAMETER DryRun
+    Print what would change and write nothing.
+
+.EXAMPLE
+    .\install.ps1
+.EXAMPLE
+    .\install.ps1 -GamePath "D:\SteamLibrary\steamapps\common\Witchspire"
+.EXAMPLE
+    .\install.ps1 -Revert
+#>
+[CmdletBinding()]
+param(
+    [string] $GamePath,
+    [switch] $Revert,
+    [switch] $DryRun
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$Marker          = 'WITCHSPIRE-MOD'
+$BackupDirName   = 'WitchspireModBackups'
+$RepoRoot        = Split-Path -Parent $PSScriptRoot
+$HooksFile       = Join-Path $PSScriptRoot 'hooks.json'
+$ModSourceRoot   = Join-Path (Join-Path $RepoRoot 'Script') 'Mods'
+
+$script:Failed = $false
+
+function Write-Step { param([string] $Message) Write-Host $Message }
+function Write-Item { param([string] $Message) Write-Host "  $Message" }
+function Write-Problem {
+    param([string] $Message)
+    Write-Host "  $Message" -ForegroundColor Red
+    $script:Failed = $true
+}
+
+#--------------------------------------------------------------------------
+# Finding the game
+#--------------------------------------------------------------------------
+
+# Steam records its own location in the registry and every extra library folder
+# in steamapps\libraryfolders.vdf, so a game on a second drive is still found.
+function Get-SteamLibraryRoots {
+    $roots = New-Object System.Collections.Generic.List[string]
+
+    foreach ($candidate in @(
+        @{ Path = 'HKCU:\Software\Valve\Steam';             Name = 'SteamPath' },
+        @{ Path = 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam'; Name = 'InstallPath' },
+        @{ Path = 'HKLM:\SOFTWARE\Valve\Steam';             Name = 'InstallPath' }
+    )) {
+        try {
+            $value = (Get-ItemProperty -Path $candidate.Path -Name $candidate.Name -ErrorAction Stop).($candidate.Name)
+            if ($value) { $roots.Add(($value -replace '/', '\')) }
+        } catch {
+            # No such key on this machine; try the next one.
+        }
+    }
+
+    foreach ($steamRoot in @($roots)) {
+        $vdf = Join-Path (Join-Path $steamRoot 'steamapps') 'libraryfolders.vdf'
+        if (-not (Test-Path -LiteralPath $vdf)) { continue }
+        foreach ($line in Get-Content -LiteralPath $vdf) {
+            # Lines look like:    "path"    "D:\\SteamLibrary"
+            if ($line -match '"path"\s+"(.+)"') {
+                $roots.Add(($matches[1] -replace '\\\\', '\'))
+            }
+        }
+    }
+
+    return ($roots | Select-Object -Unique)
+}
+
+function Find-GamePath {
+    foreach ($library in Get-SteamLibraryRoots) {
+        $candidate = Join-Path (Join-Path (Join-Path $library 'steamapps') 'common') 'Witchspire'
+        if (Test-Path -LiteralPath (Join-Path (Join-Path $candidate 'Hercules') 'Script')) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+#--------------------------------------------------------------------------
+# File helpers - byte-exact, so a patched game file differs only where a hook
+# was added. The game ships CRLF; this keeps whatever each file already uses
+# and never introduces a BOM.
+#--------------------------------------------------------------------------
+
+function Read-GameText {
+    param([string] $Path)
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    $text = $encoding.GetString($bytes)
+    $newline = "`n"
+    if ($text.Contains("`r`n")) { $newline = "`r`n" }
+    return @{
+        Text    = $text.Replace("`r`n", "`n")
+        Newline = $newline
+    }
+}
+
+function Write-GameText {
+    param([string] $Path, [string] $Text, [string] $Newline)
+    $directory = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $directory)) {
+        New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    }
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllBytes($Path, $encoding.GetBytes($Text.Replace("`n", $Newline)))
+}
+
+function Measure-Occurrence {
+    param([string] $Haystack, [string] $Needle)
+    $count = 0
+    $index = $Haystack.IndexOf($Needle, [System.StringComparison]::Ordinal)
+    while ($index -ge 0) {
+        $count++
+        $index = $Haystack.IndexOf($Needle, $index + $Needle.Length, [System.StringComparison]::Ordinal)
+    }
+    return $count
+}
+
+# Replaces the first occurrence only, matching the Linux installer. Replacing
+# every occurrence would differ whenever one hook's replacement happens to
+# contain a later hook's anchor.
+function Replace-Once {
+    param([string] $Haystack, [string] $Needle, [string] $Replacement)
+    $index = $Haystack.IndexOf($Needle, [System.StringComparison]::Ordinal)
+    if ($index -lt 0) { return $Haystack }
+    return $Haystack.Substring(0, $index) + $Replacement + $Haystack.Substring($index + $Needle.Length)
+}
+
+#--------------------------------------------------------------------------
+# Hooks
+#--------------------------------------------------------------------------
+
+# hooks.json is keyed by mod; a patch is applied per game file, so flatten to
+# by-file while keeping each file's hooks in their declared order.
+function Get-HooksByFile {
+    $doc = Get-Content -LiteralPath $HooksFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $byFile = New-Object System.Collections.Specialized.OrderedDictionary
+
+    foreach ($modProperty in $doc.mods.PSObject.Properties) {
+        foreach ($hook in $modProperty.Value.hooks) {
+            $relative = $hook.file.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
+            if (-not $byFile.Contains($relative)) {
+                $byFile.Add($relative, (New-Object System.Collections.Generic.List[object]))
+            }
+            $byFile[$relative].Add($hook)
+        }
+    }
+
+    return $byFile
+}
+
+function Get-BackupPath {
+    param([string] $ScriptRoot, [string] $Relative)
+    return Join-Path (Join-Path (Split-Path -Parent $ScriptRoot) $BackupDirName) $Relative
+}
+
+function Invoke-PatchFile {
+    param([string] $ScriptRoot, [string] $Relative, $Hooks)
+
+    $target = Join-Path $ScriptRoot $Relative
+    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+        Write-Problem "missing game file: $Relative"
+        return
+    }
+
+    $source  = Read-GameText -Path $target
+    $backup  = Get-BackupPath -ScriptRoot $ScriptRoot -Relative $Relative
+    $haveBackup = Test-Path -LiteralPath $backup -PathType Leaf
+
+    if ($source.Text.Contains($Marker)) {
+        if (-not $haveBackup) {
+            Write-Problem ("$Relative already carries hooks but its backup under $BackupDirName\ is gone, " +
+                           "so they can't be refreshed. Verify the game files through Steam to restore it.")
+            return
+        }
+        # Roll back to pristine and re-apply, so this is idempotent.
+        $source = Read-GameText -Path $backup
+    }
+
+    $text = $source.Text
+
+    foreach ($hook in $Hooks) {
+        $count = Measure-Occurrence -Haystack $text -Needle $hook.anchor
+        if ($count -ne 1) {
+            Write-Problem ("${Relative}: expected exactly one match for an anchor, found $count. " +
+                           "The game was probably updated; the hook needs re-checking against the new source.")
+            return
+        }
+    }
+
+    foreach ($hook in $Hooks) {
+        $text = Replace-Once -Haystack $text -Needle $hook.anchor -Replacement $hook.replacement
+    }
+
+    $plural = 'hooks'
+    if ($Hooks.Count -eq 1) { $plural = 'hook' }
+
+    if ($DryRun) {
+        Write-Item "would patch: $Relative ($($Hooks.Count) $plural)"
+        return
+    }
+
+    if (-not $haveBackup) {
+        Write-GameText -Path $backup -Text $source.Text -Newline $source.Newline
+    }
+    Write-GameText -Path $target -Text $text -Newline $source.Newline
+    Write-Item "patched: $Relative ($($Hooks.Count) $plural)"
+}
+
+function Invoke-RevertFile {
+    param([string] $ScriptRoot, [string] $Relative)
+
+    $target = Join-Path $ScriptRoot $Relative
+    $backup = Get-BackupPath -ScriptRoot $ScriptRoot -Relative $Relative
+
+    if (-not (Test-Path -LiteralPath $backup -PathType Leaf)) {
+        if ((Test-Path -LiteralPath $target -PathType Leaf) -and (Read-GameText -Path $target).Text.Contains($Marker)) {
+            Write-Problem ("$Relative is patched but its backup under $BackupDirName\ is gone. " +
+                           "Verify the game files through Steam to restore it.")
+            return
+        }
+        Write-Item "not patched: $Relative"
+        return
+    }
+
+    if ($DryRun) {
+        Write-Item "would revert: $Relative"
+        return
+    }
+
+    $pristine = Read-GameText -Path $backup
+    Write-GameText -Path $target -Text $pristine.Text -Newline $pristine.Newline
+    Remove-Item -LiteralPath $backup -Force
+
+    # Leave no empty scaffolding behind in the game install.
+    $backupRoot = Join-Path (Split-Path -Parent $ScriptRoot) $BackupDirName
+    $directory = Split-Path -Parent $backup
+    while ($directory -and (Test-Path -LiteralPath $directory)) {
+        if ((Get-ChildItem -LiteralPath $directory -Force | Measure-Object).Count -gt 0) { break }
+        $parent = Split-Path -Parent $directory
+        Remove-Item -LiteralPath $directory -Force
+        if ($directory -eq $backupRoot) { break }
+        $directory = $parent
+    }
+
+    Write-Item "reverted: $Relative"
+}
+
+#--------------------------------------------------------------------------
+# Mod files
+#--------------------------------------------------------------------------
+
+# Only .as files are copied: the game compiles everything it finds under
+# Hercules\Script, and there is no reason to leave this repo's own data files
+# sitting in the game install.
+function Copy-ModFiles {
+    param([string] $ModTarget)
+
+    $sources = @(Get-ChildItem -LiteralPath $ModSourceRoot -Recurse -File -Filter '*.as')
+    if ($sources.Count -eq 0) {
+        Write-Problem "no .as files found under $ModSourceRoot - is this script still next to the mod folder?"
+        return
+    }
+
+    foreach ($file in $sources) {
+        $relative = $file.FullName.Substring($ModSourceRoot.Length).TrimStart([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+        $destination = Join-Path $ModTarget $relative
+        if ($DryRun) { continue }
+        $directory = Split-Path -Parent $destination
+        if (-not (Test-Path -LiteralPath $directory)) {
+            New-Item -ItemType Directory -Path $directory -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
+    }
+
+    $verb = 'Installed'
+    if ($DryRun) { $verb = 'Would install' }
+    Write-Step "$verb $($sources.Count) mod file(s) to: $ModTarget"
+}
+
+#--------------------------------------------------------------------------
+# Main
+#--------------------------------------------------------------------------
+
+if (-not (Test-Path -LiteralPath $HooksFile -PathType Leaf)) {
+    Write-Host "Could not find hooks.json next to this script ($HooksFile)." -ForegroundColor Red
+    Write-Host "Extract the whole download and run the script from inside it."
+    exit 1
+}
+
+if (-not $GamePath) {
+    $GamePath = Find-GamePath
+    if ($GamePath) { Write-Step "Found Witchspire at: $GamePath" }
+}
+
+if (-not $GamePath) {
+    Write-Host "Could not find a Witchspire install automatically." -ForegroundColor Red
+    Write-Host "Pass the folder that contains 'Hercules', for example:"
+    Write-Host '  .\install.ps1 -GamePath "D:\SteamLibrary\steamapps\common\Witchspire"'
+    exit 1
+}
+
+$ScriptRoot = Join-Path (Join-Path $GamePath 'Hercules') 'Script'
+if (-not (Test-Path -LiteralPath $ScriptRoot -PathType Container)) {
+    Write-Host "Could not find Hercules\Script under: $GamePath" -ForegroundColor Red
+    Write-Host "That should be the Witchspire folder itself, not the Steam library folder."
+    exit 1
+}
+
+$ModTarget = Join-Path $ScriptRoot 'Mods'
+$hooksByFile = Get-HooksByFile
+
+if ($DryRun) { Write-Step "Dry run - nothing will be written." }
+
+if ($Revert) {
+    Write-Step "Hooks in the game's own scripts:"
+    foreach ($relative in $hooksByFile.Keys) {
+        Invoke-RevertFile -ScriptRoot $ScriptRoot -Relative $relative
+    }
+
+    if (Test-Path -LiteralPath $ModTarget) {
+        if ($DryRun) {
+            Write-Step "Would remove: $ModTarget"
+        } else {
+            Remove-Item -LiteralPath $ModTarget -Recurse -Force
+            Write-Step "Removed: $ModTarget"
+        }
+    } else {
+        Write-Step "Nothing installed at: $ModTarget"
+    }
+} else {
+    Copy-ModFiles -ModTarget $ModTarget
+
+    Write-Step "Hooks in the game's own scripts:"
+    foreach ($relative in $hooksByFile.Keys) {
+        Invoke-PatchFile -ScriptRoot $ScriptRoot -Relative $relative -Hooks $hooksByFile[$relative]
+    }
+
+    if (-not $script:Failed -and -not $DryRun) {
+        Write-Step "Launch the game normally through Steam. Press F1 in game for the mod settings menu."
+        Write-Step "To remove everything again, run Uninstall.bat (or install.ps1 -Revert)."
+    }
+}
+
+if ($script:Failed) {
+    Write-Host ""
+    Write-Host "Something above did not apply. The game files it had already written are consistent," -ForegroundColor Yellow
+    Write-Host "but a feature may be missing. Verifying the game files through Steam always restores"  -ForegroundColor Yellow
+    Write-Host "a clean install if you want to start over."                                            -ForegroundColor Yellow
+    exit 1
+}
+
+exit 0
