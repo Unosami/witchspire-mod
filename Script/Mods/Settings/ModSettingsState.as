@@ -34,6 +34,12 @@ namespace ModSettings
     // install actually caps skills at.
     const FConsoleVariable PassiveSkillsMaxLevel("WitchspireMod.PassiveSkills.MaxSkillLevel", int(100));
 
+    // Pickup range (Script/Mods/PickupRange). The bonus is in metres on top of
+    // vanilla's own reach, which is about 2.5m - the item's interactable capsule
+    // plus the player's. Zero, or the switch off, is exactly vanilla again.
+    const FConsoleVariable PickupRangeEnabled("WitchspireMod.PickupRange.Enabled", true);
+    const FConsoleVariable PickupRangeBonusMeters("WitchspireMod.PickupRange.BonusMeters", int(3));
+
     const FConsoleVariable HotDepositEnabled("WitchspireMod.HotDeposit.Enabled", true);
     const FConsoleVariable HotDepositRangeMeters("WitchspireMod.HotDeposit.RangeMeters", int(20));
     const FConsoleVariable HotDepositIncludeHotbar("WitchspireMod.HotDeposit.IncludeHotbar", false);

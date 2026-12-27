@@ -256,6 +256,25 @@ PATCHES = {
             "    }\n",
         ),
     ],
+    # ---- Pickup range (Script/Mods/PickupRange) ----------------------------
+    # Sizes each loose item's interactable capsule as it appears. Pickups are
+    # spawned from C++ (UItemStack::SpawnPickup), so there is no script-side
+    # spawn event to bind to, and a hook here beats sweeping the world on a
+    # timer for them. Already-spawned items are handled by the subsystem.
+    "Gameplay/Items/ItemPickup.as": [
+        (
+            "    UFUNCTION(BlueprintOverride)\n"
+            "    void BeginPlay()\n"
+            "    {\n",
+            "    UFUNCTION(BlueprintOverride)\n"
+            "    void BeginPlay()\n"
+            "    {\n"
+            "        // WITCHSPIRE-MOD BEGIN (pickup range)\n"
+            "        PickupRange::ApplyToNewPickup(this);\n"
+            "        // WITCHSPIRE-MOD END\n"
+            "\n",
+        ),
+    ],
     # ---- Crafting quantity (Script/Mods/CraftingQuantity) ------------------
     "UserInterface/Crafting/Workstations/WorkstationWidget.as": [
         # 1. The widgets this mod adds to the quantity row.

@@ -27,6 +27,7 @@ class UModSettingsWindow : UImGuiDebugMenuWindow
 
         DrawKeybinds();
         DrawPassiveSkills();
+        DrawPickupRange();
         DrawHotDeposit();
         DrawAutoRun();
         DrawCrafting();
@@ -189,6 +190,28 @@ class UModSettingsWindow : UImGuiDebugMenuWindow
             Description = Description.Replace("\n", " ");
             ImGui::TextDisabled(f"    {Description}");
         }
+    }
+
+    private void DrawPickupRange()
+    {
+        if (!ImGui::CollapsingHeader("Pickup range", EImGuiTreeNodeFlags::DefaultOpen))
+            return;
+
+        bool bEnabled = ModSettings::PickupRangeEnabled.GetBool();
+        if (ImGui::Checkbox("Collect loose items from further away", bEnabled))
+            ModSettings::PickupRangeEnabled.SetBool(bEnabled);
+
+        int BonusMeters = ModSettings::PickupRangeBonusMeters.GetInt();
+        if (ImGui::SliderInt("Extra range (metres)", BonusMeters, 0, PickupRange::MaxBonusMeters))
+            ModSettings::PickupRangeBonusMeters.SetInt(BonusMeters);
+
+        // What the number means in the world, since the slider is a bonus
+        // rather than a total - see Script/Mods/PickupRange for where 2.5 comes
+        // from. Items on the ground resize the moment the slider moves.
+        const float TotalMeters = 2.5f + float(BonusMeters);
+        ImGui::TextDisabled(f"Items are picked up from about {TotalMeters:.1f}m away. 0 is vanilla.");
+
+        ImGui::Spacing();
     }
 
     private void DrawHotDeposit()
