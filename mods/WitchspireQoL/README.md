@@ -66,8 +66,14 @@ and back in. (That wait is how the base game behaves: collection happens when
 item and player start overlapping, and something that spawns already overlapping
 never starts.) Items you drop from your inventory are left where they fall,
 because anything the game drops for you comes from a screen that's open at the
-time, and nothing is collected while one is. If you would rather have the plain
-behaviour back, untick *Collect items that appear already in range*.
+time, and nothing is collected while one is. Items the world save puts back when
+you reload are left alone too, so a pile you parked on purpose survives. If you
+would rather have the plain behaviour back, untick *Collect items that appear
+already in range*.
+
+Moving the slider re-sizes everything already on the ground, so turning the
+feature off really does hand the items back to vanilla rather than just stopping
+new ones from growing.
 
 ### Hot deposit — `.`
 One keypress runs the chest UI's **Store Similar** rule against every chest you

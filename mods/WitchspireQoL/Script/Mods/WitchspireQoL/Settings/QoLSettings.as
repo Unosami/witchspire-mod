@@ -33,9 +33,14 @@ namespace QoLSettings
 
     // Whether an item that appears already inside the pickup range is collected
     // there and then, instead of waiting for the player to leave the range and
-    // walk back in. See PickupRange::CollectIfAlreadyInRange for why that wait
+    // walk back in. See UPickupRangeSubsystem::CollectPass for why that wait
     // exists at all and what this does about it.
     const FConsoleVariable PickupRangeCollectOnSpawn("WitchspireQoL.PickupRange.CollectOnSpawn", true);
+
+    // Shows the running tally from UPickupRangeSubsystem::GetDiagnosticSummary
+    // in the settings menu. The gap between "appeared in range" and "collected"
+    // is the number to watch when this feature misbehaves.
+    const FConsoleVariable PickupRangeDebug("WitchspireQoL.PickupRange.ShowCounters", false);
 
     const FConsoleVariable HotDepositEnabled("WitchspireQoL.HotDeposit.Enabled", true);
     const FConsoleVariable HotDepositRangeMeters("WitchspireQoL.HotDeposit.RangeMeters", int(20));

@@ -157,6 +157,24 @@ class UQoLSettingsWindow : UImGuiDebugMenuWindow
         const float TotalMeters = 2.5f + float(BonusMeters);
         ImGui::TextDisabled(f"Items are picked up from about {TotalMeters:.1f}m away. 0 is vanilla.");
 
+        bool bShowCounters = QoLSettings::PickupRangeDebug.GetBool();
+        if (ImGui::Checkbox("Show pickup counters (diagnostic)", bShowCounters))
+            QoLSettings::PickupRangeDebug.SetBool(bShowCounters);
+
+        if (bShowCounters)
+        {
+            UPickupRangeSubsystem Subsystem = UPickupRangeSubsystem::Get();
+            if (Subsystem == nullptr)
+            {
+                ImGui::TextDisabled("    No world yet.");
+            }
+            else
+            {
+                ImGui::TextDisabled(f"    {Subsystem.GetDiagnosticCounts()}");
+                ImGui::TextDisabled(f"    {Subsystem.GetDiagnosticGaveUp()}");
+            }
+        }
+
         ImGui::Spacing();
     }
 

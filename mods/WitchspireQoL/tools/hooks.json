@@ -23,7 +23,7 @@
     "id": "WitchspireQoL",
     "name": "Witchspire Quality of Life",
     "menuKey": "F1",
-    "version": "1.1"
+    "version": "1.2"
   },
   "testedAgainst": {
     "steamAppId": "2679100",
@@ -36,15 +36,15 @@
       "hooks": [
         {
           "file": "Gameplay/Items/ItemPickup.as",
-          "note": "Sizes each loose item's interactable capsule as it appears. Pickups are spawned from C++ (UItemStack::SpawnPickup), so there is no script-side spawn event to bind to, and a hook here beats sweeping the world on a timer for them. Already-spawned items are handled by UPickupRangeSubsystem.",
+          "note": "Hands each loose item to UPickupRangeSubsystem as it appears, which sizes its interactable capsule and queues the collect attempt described in UPickupRangeSubsystem::CollectPass. Pickups are spawned from C++ (UItemStack::SpawnPickup), so there is no script-side spawn event to bind to, and a hook here beats sweeping the world on a timer for them.",
           "anchor": "    UFUNCTION(BlueprintOverride)\n    void BeginPlay()\n    {\n",
-          "replacement": "    UFUNCTION(BlueprintOverride)\n    void BeginPlay()\n    {\n        // WITCHSPIRE-MOD BEGIN (pickup range)\n        PickupRange::ApplyToNewPickup(this);\n        // WITCHSPIRE-MOD END\n\n"
+          "replacement": "    UFUNCTION(BlueprintOverride)\n    void BeginPlay()\n    {\n        // WITCHSPIRE-MOD BEGIN (pickup range)\n        PickupRange::OnPickupBeginPlay(this);\n        // WITCHSPIRE-MOD END\n\n"
         },
         {
           "file": "Gameplay/Items/ItemPickup.as",
-          "note": "Collects an item that appeared with a player already inside its range. This is the first moment the pickup has an interaction to run - Init() sets it here, after the spawn-time overlap that would otherwise have been the only one it ever gets. Server-only by construction: Init() calls this function under System::IsServer(). See PickupRange::CollectIfAlreadyInRange.",
-          "anchor": "            InteractableComponent.SetInteraction(AddToInventoryInteraction);\n        }\n    }\n",
-          "replacement": "            InteractableComponent.SetInteraction(AddToInventoryInteraction);\n        }\n\n        // WITCHSPIRE-MOD BEGIN (pickup range)\n        PickupRange::CollectIfAlreadyInRange(this);\n        // WITCHSPIRE-MOD END\n    }\n"
+          "note": "Marks a pickup as one the world save is putting back rather than one that has just been dropped, so reloading a world doesn't hoover up everything left lying around. ActorLoaded runs before BeginPlay, so the mark is always in place by the time the hook above reads it. See UPickupRangeSubsystem::ShouldCollectOnAppearing.",
+          "anchor": "    UFUNCTION(BlueprintOverride)\n    void ActorLoaded()\n    {\n        Init();\n    }\n",
+          "replacement": "    UFUNCTION(BlueprintOverride)\n    void ActorLoaded()\n    {\n        // WITCHSPIRE-MOD BEGIN (pickup range)\n        PickupRange::OnPickupLoadedFromSave(this);\n        // WITCHSPIRE-MOD END\n\n        Init();\n    }\n"
         }
       ]
     },
