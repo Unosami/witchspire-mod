@@ -4,7 +4,7 @@ A pack of quality-of-life mods for **Witchspire**, all controlled from one
 in-game settings menu. Every feature can be switched off individually, so you
 can install the lot and keep only what you want.
 
-Tested against Witchspire Steam build `26560910` (engine `Hercules-CL-32175`).
+Tested against Witchspire Steam build `27477299` (engine `Hercules-CL-33710`).
 
 Looking for the passive skill effects that used to be in here? They are their
 own mod now: **Witchspire Passive Skill Effects**. The two are independent — run

@@ -44,6 +44,9 @@ namespace PassiveSkills
     // carries the redirect - so the broom skill answers to the new name.
     const FName TagWands = n"PlayerSkill.Wands";
     const FName TagSpellblades = n"PlayerSkill.Spellblades";
+    // Staffs, not Staves: the game's own tag, added with the staff weapon type
+    // in the December 2026 update.
+    const FName TagStaffs = n"PlayerSkill.Staffs";
     const FName TagLogging = n"PlayerSkill.Logging";
     const FName TagMining = n"PlayerSkill.Mining";
     const FName TagFarming = n"PlayerSkill.Farming";
@@ -912,6 +915,9 @@ namespace PassiveSkills
         if (TagName == TagSpellblades)
             return f"+{Percent}% spellblade damage.\n+1% per level after the first.";
 
+        if (TagName == TagStaffs)
+            return f"+{Percent}% staff damage.\n+1% per level after the first.";
+
         if (TagName == TagLogging)
             return f"+{Percent}% damage to trees and other logging resources, and the same bonus to a sickle used as a weapon.\n+1% per level after the first.";
 
@@ -1032,6 +1038,8 @@ namespace PassiveSkills
             return TagWands;
         if (Attribute == UPlayerModifierAttributeSet::GetSpellbladeDamageAttribute())
             return TagSpellblades;
+        if (Attribute == UPlayerModifierAttributeSet::GetStaffDamageAttribute())
+            return TagStaffs;
         if (Attribute == UModifierAttributeSet::GetDamageDealt_Resource_LoggingAttribute())
             return TagLogging;
         if (Attribute == UModifierAttributeSet::GetDamageDealt_Resource_MiningAttribute())
@@ -1094,6 +1102,8 @@ namespace PassiveSkills
             return "Wands";
         if (TagName == TagSpellblades)
             return "Spellblades";
+        if (TagName == TagStaffs)
+            return "Staffs";
         if (TagName == TagLogging)
             return "Logging";
         if (TagName == TagMining)
@@ -1199,7 +1209,8 @@ namespace PassiveSkills
     bool IsDamageSkill(const FName& SkillTagName)
     {
         return SkillTagName == TagWands
-            || SkillTagName == TagSpellblades;
+            || SkillTagName == TagSpellblades
+            || SkillTagName == TagStaffs;
     }
 
     /**
@@ -1260,6 +1271,8 @@ namespace PassiveSkills
             return TagWands;
         if (Categories.HasTagExact(GameplayTags::EntityCategories_Item_Weapon_Spellblade))
             return TagSpellblades;
+        if (Categories.HasTagExact(GameplayTags::EntityCategories_Item_Weapon_Staff))
+            return TagStaffs;
 
         if (HasCategoryTagName(Categories, n"EntityCategories.Item.Tool.Sickle"))
             return TagLogging;
@@ -1279,7 +1292,7 @@ namespace PassiveSkills
 
     FString GetItemSkillSubject(const FName& SkillTagName)
     {
-        if (SkillTagName == TagWands || SkillTagName == TagSpellblades)
+        if (SkillTagName == TagWands || SkillTagName == TagSpellblades || SkillTagName == TagStaffs)
             return "damage";
         if (SkillTagName == TagLogging || SkillTagName == TagMining)
             return "gathering and combat damage";

@@ -87,6 +87,15 @@ def patch_file(script_root, rel_path, hunks):
                 "the game files through Steam to restore it."
             )
         original, newline = read(backup)
+    elif backup.exists():
+        # No hooks in the file but a backup sitting beside it: a game update has
+        # replaced this file since the last install, so the backup is a copy of
+        # the *previous* version of the game's source. Keeping it would mean the
+        # next uninstall quietly downgrading one of the game's own files, and a
+        # re-install rolling back to it before patching - which is how a mod ends
+        # up reverting a game patch. The file in front of us is the pristine new
+        # version, so it becomes the backup.
+        write(backup, original, newline)
 
     text = original
 
@@ -120,6 +129,14 @@ def revert_file(script_root, rel_path):
             )
         return True, f"not patched: {rel_path}"
 
+    # Only put the backup back over a file that still carries hooks. An unmarked
+    # file is one a game update has already replaced, and the backup is older
+    # than it; restoring would be a downgrade, so the stale copy is simply
+    # dropped and the game's own file left alone.
+    if target.is_file() and MARKER not in read(target)[0]:
+        backup.unlink()
+        return True, f"already vanilla (game-updated since install): {rel_path}"
+
     text, newline = read(backup)
     write(target, text, newline)
     backup.unlink()
@@ -131,15 +148,53 @@ def revert_file(script_root, rel_path):
     return True, f"reverted: {rel_path}"
 
 
+def revert_everything(script_root):
+    """Restores every file any version of this project has ever backed up.
+
+    Used when clearing out the v1.0 layout, where the hooks that need undoing
+    are not the ones in this mod's hooks.json - v1.0 was one mod that hooked all
+    14 files, and a hook left behind calls into script files that no longer
+    exist, which fails the game's whole compile. The backup directory is the
+    record of what was touched, so it is the thing to work from.
+    """
+    backup_root = script_root.parent / BACKUP_DIR_NAME
+    if not backup_root.is_dir():
+        return True, f"no {BACKUP_DIR_NAME}/ to restore from"
+
+    ok = True
+    restored = 0
+    for backup in sorted(backup_root.rglob("*.as")):
+        rel_path = backup.relative_to(backup_root)
+        succeeded, message = revert_file(script_root, rel_path)
+        if succeeded:
+            restored += 1
+        else:
+            ok = False
+            print(f"  {message}", file=sys.stderr)
+
+    return ok, f"restored {restored} game file(s) from {BACKUP_DIR_NAME}/"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("script_root", type=pathlib.Path,
                        help="the game's Hercules/Script directory")
-    parser.add_argument("--hooks", type=pathlib.Path, required=True,
+    parser.add_argument("--hooks", type=pathlib.Path,
                        help="the mod's tools/hooks.json")
     parser.add_argument("--revert", action="store_true",
                        help="restore the pristine game files from their backups")
+    parser.add_argument("--revert-all", action="store_true",
+                       help="restore every backed-up game file, whichever mod or "
+                            "version put the hooks there")
     args = parser.parse_args()
+
+    if args.revert_all:
+        succeeded, message = revert_everything(args.script_root)
+        print(f"  {message}", file=sys.stdout if succeeded else sys.stderr)
+        return 0 if succeeded else 1
+
+    if args.hooks is None:
+        parser.error("--hooks is required unless --revert-all is given")
 
     ok = True
     for rel_path, hunks in load_hooks(args.hooks).items():

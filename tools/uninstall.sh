@@ -25,6 +25,8 @@ resolve_game_path "${1:-}"
 
 TARGET="$SCRIPT_ROOT/Mods/$MOD_ID"
 
+clean_legacy_install "$SCRIPT_ROOT"
+
 echo "Removing $MOD_NAME"
 
 echo "Hooks in the game's own scripts:"

@@ -41,6 +41,8 @@ if [ ! -d "$SOURCE" ]; then
     exit 1
 fi
 
+clean_legacy_install "$SCRIPT_ROOT"
+
 echo "Installing $MOD_NAME"
 
 # Replaced rather than merged, so a file dropped from a later version of the mod

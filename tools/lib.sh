@@ -108,3 +108,49 @@ resolve_game_path() {
 
     SCRIPT_ROOT="$GAME_PATH/Hercules/Script"
 }
+
+# The folder names the one-mod v1.0 release installed directly under
+# Hercules/Script/Mods. Everything since installs into a folder named after the
+# mod instead, so these are unambiguous: nothing else puts them there.
+LEGACY_MOD_DIRS="AutoRun CraftingQuantity HotDeposit PassiveSkills PickupRange Settings"
+
+# Clears out a v1.0 install if one is still in the game, because the two cannot
+# share a script tree.
+#
+# The game compiles every .as file under Hercules/Script at launch, and v1.0
+# declares the same classes and namespaces this does - UPickupRangeSubsystem,
+# namespace PassiveSkills and eleven more. Two definitions of one name is a
+# compile error, and an Angelscript compile error stops the game at a dialog on
+# startup, with no mod loaded and nothing to say which mod caused it. Installing
+# on top of v1.0 without this is simply broken.
+#
+# Both halves have to go. The folders are the obvious half; the other is the
+# hooks v1.0 left in 14 of the game's own script files, which call script
+# functions that go away with those folders - a leftover hook is a compile error
+# in its own right. --revert-all restores every file the backup directory knows
+# about, which is the only record of what v1.0 touched.
+clean_legacy_install() {
+    local script_root="$1"
+    local mods_root="$script_root/Mods"
+    local found=""
+
+    for name in $LEGACY_MOD_DIRS; do
+        [ -d "$mods_root/$name" ] && found="$found $name"
+    done
+
+    [ -n "$found" ] || return 0
+
+    echo "Found an older Witchspire Quality of Life v1.0 install, which cannot be"
+    echo "installed alongside this one - both declare the same script classes, and"
+    echo "the game refuses to compile either. Clearing it out first:"
+
+    python3 "$HERE/patch_game_scripts.py" "$script_root" --revert-all
+
+    for name in $found; do
+        rm -rf "$mods_root/$name"
+        echo "  removed: Mods/$name"
+    done
+
+    echo "  if you also have Witchspire Passive Skill Effects installed, re-run its"
+    echo "  installer afterwards - its hooks were restored along with v1.0's."
+}

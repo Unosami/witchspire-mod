@@ -208,6 +208,9 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
         ApplyEffect(AbilityComp, UPassiveSkillGE_SpellbladeDamage,
                     PassiveSkills::GetAdditiveBonus(PassiveSkills::GetSkillLevel(Player, PassiveSkills::TagSpellblades)));
 
+        ApplyEffect(AbilityComp, UPassiveSkillGE_StaffDamage,
+                    PassiveSkills::GetAdditiveBonus(PassiveSkills::GetSkillLevel(Player, PassiveSkills::TagStaffs)));
+
         ApplyEffect(AbilityComp, UPassiveSkillGE_LoggingDamage,
                     PassiveSkills::GetAdditiveBonus(PassiveSkills::GetSkillLevel(Player, PassiveSkills::TagLogging)));
 
@@ -288,6 +291,7 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
     {
         AbilityComp.RemoveActiveGameplayEffectBySourceEffect(UPassiveSkillGE_WandDamage, AbilityComp);
         AbilityComp.RemoveActiveGameplayEffectBySourceEffect(UPassiveSkillGE_SpellbladeDamage, AbilityComp);
+        AbilityComp.RemoveActiveGameplayEffectBySourceEffect(UPassiveSkillGE_StaffDamage, AbilityComp);
         AbilityComp.RemoveActiveGameplayEffectBySourceEffect(UPassiveSkillGE_LoggingDamage, AbilityComp);
         AbilityComp.RemoveActiveGameplayEffectBySourceEffect(UPassiveSkillGE_MiningDamage, AbilityComp);
         AbilityComp.RemoveActiveGameplayEffectBySourceEffect(UPassiveSkillGE_BuildingDiscount, AbilityComp);

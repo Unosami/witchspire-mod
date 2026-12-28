@@ -1,11 +1,11 @@
 # Witchspire Passive Skill Effects
 
 In the base game your player skills are only gates — they unlock Luminaries and
-do nothing on their own. This gives all fourteen a passive effect that grows
+do nothing on their own. This gives all fifteen a passive effect that grows
 with the skill's level, stacking with (never replacing) the bonuses you already
 have from Luminaries and gear.
 
-Tested against Witchspire Steam build `26560910` (engine `Hercules-CL-32175`).
+Tested against Witchspire Steam build `27477299` (engine `Hercules-CL-33710`).
 
 This used to ship as part of **Witchspire Quality of Life**. It is its own mod
 now; the two are independent and can both be installed.
@@ -55,6 +55,7 @@ Verify integrity of game files**. That always works, mod or no mod.
 | --- | --- |
 | Wands | +1% wand damage per level |
 | Spellblades | +1% spellblade damage per level |
+| Staffs | +1% staff damage per level |
 | Logging | +1% damage to logging resources per level, and the same to a sickle used as a weapon |
 | Mining | +1% damage to mining resources per level, and the same to a pickaxe used as a weapon |
 | Farming | A chance of extra produce when harvesting a plant. A new chance every 10 levels, each climbing 5% per level |

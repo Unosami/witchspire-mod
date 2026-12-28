@@ -240,6 +240,16 @@ function Invoke-PatchFile {
         }
         # Roll back to pristine and re-apply, so this is idempotent.
         $source = Read-GameText -Path $backup
+    } elseif ($haveBackup) {
+        # No hooks in the file but a backup beside it: a game update has replaced
+        # this file since the last install, so the backup is a copy of the
+        # *previous* version of the game's source. Keeping it would mean the next
+        # uninstall quietly downgrading one of the game's own files. The file in
+        # front of us is the pristine new version, so it becomes the backup.
+        if (-not $DryRun) {
+            Write-GameText -Path $backup -Text $source.Text -Newline $source.Newline
+        }
+        Write-Item "refreshed backup after a game update: $Relative"
     }
 
     $text = $source.Text
@@ -288,6 +298,18 @@ function Invoke-RevertFile {
         return
     }
 
+    # Only put the backup back over a file that still carries hooks. An unmarked
+    # file is one a game update has already replaced, and the backup is older
+    # than it; restoring would be a downgrade, so the stale copy is dropped and
+    # the game's own file left alone.
+    if ((Test-Path -LiteralPath $target -PathType Leaf) -and -not (Read-GameText -Path $target).Text.Contains($Marker)) {
+        if (-not $DryRun) {
+            Remove-Item -LiteralPath $backup -Force
+        }
+        Write-Item "already vanilla (game-updated since install): $Relative"
+        return
+    }
+
     if ($DryRun) {
         Write-Item "would revert: $Relative"
         return
@@ -309,6 +331,61 @@ function Invoke-RevertFile {
     }
 
     Write-Item "reverted: $Relative"
+}
+
+#--------------------------------------------------------------------------
+# The v1.0 layout
+#--------------------------------------------------------------------------
+
+# The folder names the one-mod v1.0 release installed directly under
+# Hercules\Script\Mods. Everything since installs into a folder named after the
+# mod instead, so these are unambiguous: nothing else puts them there.
+$LegacyModDirs = @('AutoRun', 'CraftingQuantity', 'HotDeposit', 'PassiveSkills', 'PickupRange', 'Settings')
+
+# Clears out a v1.0 install if one is still in the game, because the two cannot
+# share a script tree.
+#
+# The game compiles every .as file under Hercules\Script at launch, and v1.0
+# declares the same classes and namespaces this does - UPickupRangeSubsystem,
+# namespace PassiveSkills and eleven more. Two definitions of one name is a
+# compile error, and an Angelscript compile error stops the game at a dialog on
+# startup, with no mod loaded and nothing to say which mod caused it.
+#
+# Both halves have to go: the folders, and the hooks v1.0 left in 14 of the
+# game's own script files, which call script functions that go away with those
+# folders. The backup directory is the only record of which files v1.0 touched,
+# so every file in it is restored - the Linux installer does the same thing
+# through patch_game_scripts.py --revert-all.
+function Clear-LegacyInstall {
+    param([string] $ScriptRoot)
+
+    $modsRoot = Join-Path $ScriptRoot 'Mods'
+    $found = @($LegacyModDirs | Where-Object { Test-Path -LiteralPath (Join-Path $modsRoot $_) -PathType Container })
+    if ($found.Count -eq 0) { return }
+
+    Write-Step "Found an older Witchspire Quality of Life v1.0 install, which cannot be"
+    Write-Step "installed alongside this one - both declare the same script classes, and"
+    Write-Step "the game refuses to compile either. Clearing it out first:"
+
+    $backupRoot = Join-Path (Split-Path -Parent $ScriptRoot) $BackupDirName
+    if (Test-Path -LiteralPath $backupRoot -PathType Container) {
+        foreach ($backup in @(Get-ChildItem -LiteralPath $backupRoot -Recurse -File -Filter '*.as')) {
+            $relative = $backup.FullName.Substring($backupRoot.Length).TrimStart([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+            Invoke-RevertFile -ScriptRoot $ScriptRoot -Relative $relative
+        }
+    }
+
+    foreach ($name in $found) {
+        if ($DryRun) {
+            Write-Item "would remove: Mods\$name"
+            continue
+        }
+        Remove-Item -LiteralPath (Join-Path $modsRoot $name) -Recurse -Force
+        Write-Item "removed: Mods\$name"
+    }
+
+    Write-Step "  if you also have Witchspire Passive Skill Effects installed, re-run its"
+    Write-Step "  installer afterwards - its hooks were restored along with v1.0's."
 }
 
 #--------------------------------------------------------------------------
@@ -396,6 +473,8 @@ $ModTarget = Join-Path $ModsRoot $ModId
 $hooksByFile = Get-HooksByFile
 
 if ($DryRun) { Write-Step "Dry run - nothing will be written." }
+
+Clear-LegacyInstall -ScriptRoot $ScriptRoot
 
 if ($Revert) {
     Write-Step "Removing $ModName"

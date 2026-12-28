@@ -23,12 +23,12 @@
     "id": "WitchspirePassiveSkills",
     "name": "Witchspire Passive Skill Effects",
     "menuKey": "F2",
-    "version": "1.0"
+    "version": "1.2"
   },
   "testedAgainst": {
     "steamAppId": "2679100",
-    "steamBuildId": "26560910",
-    "engineBuild": "Hercules-CL-32175"
+    "steamBuildId": "27477299",
+    "engineBuild": "Hercules-CL-33710"
   },
   "features": {
     "PassiveSkills": {
@@ -48,9 +48,9 @@
         },
         {
           "file": "Core/Movement/MovementModes/HercGroundMovementMode.as",
-          "note": "Endurance: sprint speed. Sprint speed is a script constant rather than an attribute, so there is nothing for a gameplay effect to modify. Both ends of a connection scale by the same number - skill levels are replicated - so the move still predicts cleanly.",
-          "anchor": "            const FVector TargetVelocity = MoveInput * MovementSettings::Sprint::HorizontalSpeed;\n",
-          "replacement": "            // WITCHSPIRE-MOD BEGIN (passive skill effects)\n            const float ModSprintSpeed = MovementSettings::Sprint::HorizontalSpeed * PassiveSkills::GetSprintSpeedScale(MoverComponent.Owner);\n            const FVector TargetVelocity = MoveInput * ModSprintSpeed;\n            // WITCHSPIRE-MOD END\n"
+          "note": "Endurance: sprint speed. Sprint speed is a script constant rather than an attribute, so there is nothing for a gameplay effect to modify. Both ends of a connection scale by the same number - skill levels are replicated - so the move still predicts cleanly. The game's own SprintState.SpeedScale appeared in the December 2026 update and is a separate multiplier (the SpeedScale attribute, which is NPC- and action-driven); this multiplies alongside it rather than replacing it.",
+          "anchor": "            const FVector TargetVelocity = MoveInput * MovementSettings::Sprint::HorizontalSpeed * SprintState.SpeedScale;\n",
+          "replacement": "            // WITCHSPIRE-MOD BEGIN (passive skill effects)\n            const float ModSprintSpeed = MovementSettings::Sprint::HorizontalSpeed * PassiveSkills::GetSprintSpeedScale(MoverComponent.Owner);\n            const FVector TargetVelocity = MoveInput * ModSprintSpeed * SprintState.SpeedScale;\n            // WITCHSPIRE-MOD END\n"
         },
         {
           "file": "Core/Character/NPCBase.as",
@@ -66,9 +66,9 @@
         },
         {
           "file": "Gameplay/Attributes/GameplayEffectCalculation/GameplayEffectDamageCalculation.as",
-          "note": "Logging / Mining when a gathering tool is used as a weapon. The two attributes behind those skills are keyed by what is being hit (Effect.Type.Resource.*), so they already cover chopping and mining and do nothing for a sickle swung at something alive. Sits beside the wand and spellblade bonuses because it is the same kind of bonus, folded into the same modifier.",
-          "anchor": "            else if (ItemStack.IsSpellblade())\n            {\n                const float SpellbladeModifier = PlayerInstigator.AbilityComp.GetAttributeCurrentValue(UPlayerModifierAttributeSet::GetSpellbladeDamageAttribute(), 1);\n                DamageDealtModifier += SpellbladeModifier - 1;\n            }\n        }\n",
-          "replacement": "            else if (ItemStack.IsSpellblade())\n            {\n                const float SpellbladeModifier = PlayerInstigator.AbilityComp.GetAttributeCurrentValue(UPlayerModifierAttributeSet::GetSpellbladeDamageAttribute(), 1);\n                DamageDealtModifier += SpellbladeModifier - 1;\n            }\n            // WITCHSPIRE-MOD BEGIN (passive skill effects)\n            else\n            {\n                DamageDealtModifier += PassiveSkills::GetToolCombatDamageBonus(ItemStack, PlayerInstigator, EffectTypeTag);\n            }\n            // WITCHSPIRE-MOD END\n        }\n"
+          "note": "Logging / Mining when a gathering tool is used as a weapon. The two attributes behind those skills are keyed by what is being hit (Effect.Type.Resource.*), so they already cover chopping and mining and do nothing for a sickle swung at something alive. Sits after the game's own wand, spellblade and staff branches because it is the same kind of bonus, folded into the same modifier. The staff branch appeared in the December 2026 update, which is what moved this anchor.",
+          "anchor": "            else if (ItemStack.IsStaff())\n            {\n                const float StaffModifier = PlayerInstigator.AbilityComp.GetAttributeCurrentValue(UPlayerModifierAttributeSet::GetStaffDamageAttribute(), 1);\n                DamageDealtModifier += StaffModifier - 1;\n            }\n        }\n",
+          "replacement": "            else if (ItemStack.IsStaff())\n            {\n                const float StaffModifier = PlayerInstigator.AbilityComp.GetAttributeCurrentValue(UPlayerModifierAttributeSet::GetStaffDamageAttribute(), 1);\n                DamageDealtModifier += StaffModifier - 1;\n            }\n            // WITCHSPIRE-MOD BEGIN (passive skill effects)\n            else\n            {\n                DamageDealtModifier += PassiveSkills::GetToolCombatDamageBonus(ItemStack, PlayerInstigator, EffectTypeTag);\n            }\n            // WITCHSPIRE-MOD END\n        }\n"
         },
         {
           "file": "UserInterface/CharacterEquipment/CharacterEquipmentWidget.as",

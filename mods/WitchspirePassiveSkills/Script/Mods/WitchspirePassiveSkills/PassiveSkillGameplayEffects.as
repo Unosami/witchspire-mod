@@ -57,6 +57,23 @@ class UPassiveSkillGE_SpellbladeDamage : UGameplayEffect
     default Modifiers.Add(Modifier);
 };
 
+// Staffs arrived with the December 2026 game update, alongside a StaffDamage
+// attribute that behaves exactly like the wand and spellblade ones - neutral at
+// 1.0, so the skill's fraction goes on with AddBase and stacks with the "Staff
+// Specialist" Luminary rather than replacing it.
+UCLASS()
+class UPassiveSkillGE_StaffDamage : UGameplayEffect
+{
+    default DurationPolicy = EGameplayEffectDurationType::Infinite;
+
+    private FGameplayModifierInfo Modifier;
+    default Modifier.Attribute = UPlayerModifierAttributeSet::GetStaffDamageAttribute();
+    default Modifier.ModifierOp = EGameplayModOp::AddBase;
+    default Modifier.ModifierMagnitude.MagnitudeCalculationType = EGameplayEffectMagnitudeCalculation::SetByCaller;
+    default Modifier.ModifierMagnitude.SetByCallerMagnitude.DataTag = GameplayTags::Effects_Set_Magnitude;
+    default Modifiers.Add(Modifier);
+};
+
 // Logging and mining damage are keyed by the resource being hit rather than by
 // the tool in hand - that is how the game's own "+x% Logging Damage" Luminaries
 // work, and sickles and pickaxes are the only things that damage those nodes.
