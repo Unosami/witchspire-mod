@@ -192,6 +192,42 @@ function Replace-Once {
     return $Haystack.Substring(0, $index) + $Replacement + $Haystack.Substring($index + $Needle.Length)
 }
 
+# This version's hooks, applied in declared order.
+function Invoke-ApplyHunks {
+    param([string] $Text, $Hooks)
+    foreach ($hook in $Hooks) {
+        $Text = Replace-Once -Haystack $Text -Needle $hook.anchor -Replacement $hook.replacement
+    }
+    return $Text
+}
+
+# Removes this version's hooks from a patched file, or $null if it can't.
+#
+# The pristine source of a hooked file is recoverable from the file itself:
+# every replacement in hooks.json contains its own anchor verbatim, so undoing
+# them - last first, since one hook's anchor can sit inside another's
+# replacement - leaves exactly the game's own code. $null means the file carries
+# hooks that are not this version's.
+#
+# This is preferred over restoring the backup because undoing our own lines can
+# only ever yield the game source as it is on disk *now*, whereas a backup is a
+# copy of the game as it was at install time, and a game update in between makes
+# restoring it a downgrade.
+function Invoke-UnpatchHunks {
+    param([string] $Text, $Hooks)
+
+    for ($i = $Hooks.Count - 1; $i -ge 0; $i--) {
+        $hook = $Hooks[$i]
+        if ($Text.IndexOf($hook.replacement, [System.StringComparison]::Ordinal) -lt 0) {
+            return $null
+        }
+        $Text = Replace-Once -Haystack $Text -Needle $hook.replacement -Replacement $hook.anchor
+    }
+
+    if ($Text.Contains($Marker)) { return $null }
+    return $Text
+}
+
 #--------------------------------------------------------------------------
 # Hooks
 #--------------------------------------------------------------------------
@@ -233,13 +269,35 @@ function Invoke-PatchFile {
     $haveBackup = Test-Path -LiteralPath $backup -PathType Leaf
 
     if ($source.Text.Contains($Marker)) {
-        if (-not $haveBackup) {
+        # Already carries hooks. Strip our own lines back out to get the pristine
+        # file, which keeps whatever the game's own code says *now* - the backup
+        # is only a fallback, because it may predate a game update.
+        $pristine = Invoke-UnpatchHunks -Text $source.Text -Hooks $Hooks
+
+        if ($null -ne $pristine) {
+            $source = @{ Text = $pristine; Newline = $source.Newline }
+        } elseif ($haveBackup) {
+            # Hooks from some other version of this mod. The backup is the only
+            # way back, and is trustworthy only if it still reproduces the file.
+            $fromBackup = Read-GameText -Path $backup
+            if ((Invoke-ApplyHunks -Text $fromBackup.Text -Hooks $Hooks) -ne $source.Text) {
+                Write-Problem ("$Relative carries hooks this installer doesn't recognise and its backup " +
+                               "under $BackupDirName\ no longer matches it, so the game's own code can't be " +
+                               "recovered from either. Verify the game files through Steam, then install again.")
+                return
+            }
+            $source = $fromBackup
+        } else {
             Write-Problem ("$Relative already carries hooks but its backup under $BackupDirName\ is gone, " +
                            "so they can't be refreshed. Verify the game files through Steam to restore it.")
             return
         }
-        # Roll back to pristine and re-apply, so this is idempotent.
-        $source = Read-GameText -Path $backup
+
+        # Whatever it was patched from, the pristine copy just recovered is the
+        # current one; a stale backup from before a game update is replaced.
+        if (-not $DryRun) {
+            Write-GameText -Path $backup -Text $source.Text -Newline $source.Newline
+        }
     } elseif ($haveBackup) {
         # No hooks in the file but a backup beside it: a game update has replaced
         # this file since the last install, so the backup is a copy of the
@@ -263,9 +321,7 @@ function Invoke-PatchFile {
         }
     }
 
-    foreach ($hook in $Hooks) {
-        $text = Replace-Once -Haystack $text -Needle $hook.anchor -Replacement $hook.replacement
-    }
+    $text = Invoke-ApplyHunks -Text $text -Hooks $Hooks
 
     $plural = 'hooks'
     if ($Hooks.Count -eq 1) { $plural = 'hook' }
@@ -282,31 +338,55 @@ function Invoke-PatchFile {
     Write-Item "patched: $Relative ($($Hooks.Count) $plural)"
 }
 
+# Puts one game file back the way the game shipped it. Prefers undoing this
+# version's hooks in place over restoring the backup, for the reason in
+# Invoke-UnpatchHunks: the backup can predate a game update, and writing it back
+# would quietly revert that update. $Hooks is $null when the caller has no hook
+# list to undo with (clearing out a v1.0 install).
 function Invoke-RevertFile {
-    param([string] $ScriptRoot, [string] $Relative)
+    param([string] $ScriptRoot, [string] $Relative, $Hooks = $null)
 
     $target = Join-Path $ScriptRoot $Relative
     $backup = Get-BackupPath -ScriptRoot $ScriptRoot -Relative $Relative
+    $haveTarget = Test-Path -LiteralPath $target -PathType Leaf
+    $haveBackup = Test-Path -LiteralPath $backup -PathType Leaf
 
-    if (-not (Test-Path -LiteralPath $backup -PathType Leaf)) {
-        if ((Test-Path -LiteralPath $target -PathType Leaf) -and (Read-GameText -Path $target).Text.Contains($Marker)) {
-            Write-Problem ("$Relative is patched but its backup under $BackupDirName\ is gone. " +
-                           "Verify the game files through Steam to restore it.")
+    if ($haveTarget -and -not (Read-GameText -Path $target).Text.Contains($Marker)) {
+        # Already the game's own file: an update replaced it, or the player
+        # verified integrity. Any backup beside it is older than what is there.
+        if ($haveBackup) {
+            if (-not $DryRun) { Remove-Item -LiteralPath $backup -Force }
+            Write-Item "already vanilla (game-updated since install): $Relative"
+            Remove-EmptyBackupDirs -ScriptRoot $ScriptRoot -Backup $backup
             return
         }
         Write-Item "not patched: $Relative"
         return
     }
 
-    # Only put the backup back over a file that still carries hooks. An unmarked
-    # file is one a game update has already replaced, and the backup is older
-    # than it; restoring would be a downgrade, so the stale copy is dropped and
-    # the game's own file left alone.
-    if ((Test-Path -LiteralPath $target -PathType Leaf) -and -not (Read-GameText -Path $target).Text.Contains($Marker)) {
-        if (-not $DryRun) {
-            Remove-Item -LiteralPath $backup -Force
+    if ($haveTarget -and $null -ne $Hooks) {
+        $source = Read-GameText -Path $target
+        $pristine = Invoke-UnpatchHunks -Text $source.Text -Hooks $Hooks
+        if ($null -ne $pristine) {
+            if ($DryRun) {
+                Write-Item "would revert: $Relative"
+                return
+            }
+            Write-GameText -Path $target -Text $pristine -Newline $source.Newline
+            if ($haveBackup) { Remove-Item -LiteralPath $backup -Force }
+            Write-Item "reverted: $Relative"
+            Remove-EmptyBackupDirs -ScriptRoot $ScriptRoot -Backup $backup
+            return
         }
-        Write-Item "already vanilla (game-updated since install): $Relative"
+    }
+
+    if (-not $haveBackup) {
+        if ($haveTarget) {
+            Write-Problem ("$Relative is patched but its backup under $BackupDirName\ is gone. " +
+                           "Verify the game files through Steam to restore it.")
+            return
+        }
+        Write-Item "not patched: $Relative"
         return
     }
 
@@ -319,9 +399,18 @@ function Invoke-RevertFile {
     Write-GameText -Path $target -Text $pristine.Text -Newline $pristine.Newline
     Remove-Item -LiteralPath $backup -Force
 
-    # Leave no empty scaffolding behind in the game install.
+    Write-Item "reverted from backup: $Relative"
+    Remove-EmptyBackupDirs -ScriptRoot $ScriptRoot -Backup $backup
+}
+
+# Leave no empty scaffolding behind in the game install.
+function Remove-EmptyBackupDirs {
+    param([string] $ScriptRoot, [string] $Backup)
+
+    if ($DryRun) { return }
+
     $backupRoot = Join-Path (Split-Path -Parent $ScriptRoot) $BackupDirName
-    $directory = Split-Path -Parent $backup
+    $directory = Split-Path -Parent $Backup
     while ($directory -and (Test-Path -LiteralPath $directory)) {
         if ((Get-ChildItem -LiteralPath $directory -Force | Measure-Object).Count -gt 0) { break }
         $parent = Split-Path -Parent $directory
@@ -329,8 +418,6 @@ function Invoke-RevertFile {
         if ($directory -eq $backupRoot) { break }
         $directory = $parent
     }
-
-    Write-Item "reverted: $Relative"
 }
 
 #--------------------------------------------------------------------------
@@ -480,7 +567,7 @@ if ($Revert) {
     Write-Step "Removing $ModName"
     Write-Step "Hooks in the game's own scripts:"
     foreach ($relative in $hooksByFile.Keys) {
-        Invoke-RevertFile -ScriptRoot $ScriptRoot -Relative $relative
+        Invoke-RevertFile -ScriptRoot $ScriptRoot -Relative $relative -Hooks $hooksByFile[$relative]
     }
 
     if (Test-Path -LiteralPath $ModTarget) {

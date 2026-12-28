@@ -53,6 +53,36 @@ def load_hooks(hooks_file):
     return by_file
 
 
+def apply_hunks(text, hunks):
+    """This version's hooks, applied in declared order."""
+    for anchor, replacement in hunks:
+        text = text.replace(anchor, replacement, 1)
+    return text
+
+
+def unpatch(text, hunks):
+    """Removes this version's hooks from a patched file, or None if it can't.
+
+    The pristine source of a hooked file is recoverable from the file itself:
+    every replacement in hooks.json contains its own anchor verbatim plus the
+    marked lines around it, so undoing them - last first, since one hook's
+    anchor can sit inside another's replacement - leaves exactly the game's own
+    code. None means the file carries hooks that are not the ones in this
+    hooks.json, which is a different mod version and not ours to interpret.
+
+    This is why the backup is no longer the first choice for recovering the
+    pristine file: undoing our own lines can only ever yield the game source as
+    it is on disk *now*, whereas a backup is a copy of the game as it was at
+    install time, and a game update in between makes restoring it a downgrade.
+    """
+    for anchor, replacement in reversed(hunks):
+        if replacement not in text:
+            return None
+        text = text.replace(replacement, anchor, 1)
+
+    return None if MARKER in text else text
+
+
 def read(path):
     """Returns (text, newline) with newlines normalised to \\n for matching."""
     raw = path.read_bytes().decode("utf-8")
@@ -77,16 +107,36 @@ def patch_file(script_root, rel_path, hunks):
     original, newline = read(target)
     backup = backup_path(script_root, rel_path)
     if MARKER in original:
-        # Already carries hooks, possibly from an older version of this script.
-        # Roll back to the pristine copy and re-apply, so install is both
-        # idempotent and self-updating.
-        if not backup.exists():
+        # Already carries hooks. Strip our own lines back out to get the
+        # pristine file, which keeps whatever the game's own code says *now* -
+        # the backup is only a fallback, because it may predate a game update.
+        pristine = unpatch(original, hunks)
+
+        if pristine is not None:
+            original = pristine
+        elif backup.exists():
+            # Hooks from some other version of this mod. The backup is the only
+            # remaining way back, and it is trustworthy only if it still
+            # reproduces the file in front of us.
+            backup_text, backup_newline = read(backup)
+            if apply_hunks(backup_text, hunks) != original:
+                return False, (
+                    f"{rel_path} carries hooks this installer doesn't recognise and its "
+                    f"backup under {BACKUP_DIR_NAME}/ no longer matches it, so the game's "
+                    "own code can't be recovered from either. Verify the game files "
+                    "through Steam, then install again."
+                )
+            original, newline = backup_text, backup_newline
+        else:
             return False, (
                 f"{rel_path} already carries hooks but its backup under "
                 f"{BACKUP_DIR_NAME}/ is gone, so they can't be refreshed. Verify "
                 "the game files through Steam to restore it."
             )
-        original, newline = read(backup)
+
+        # Whatever the file was patched from, the pristine copy just recovered is
+        # the current one; a stale backup from before a game update is replaced.
+        write(backup, original, newline)
     elif backup.exists():
         # No hooks in the file but a backup sitting beside it: a game update has
         # replaced this file since the last install, so the backup is a copy of
@@ -108,8 +158,7 @@ def patch_file(script_root, rel_path, hunks):
                 "the new source before it can be applied."
             )
 
-    for anchor, replacement in hunks:
-        text = text.replace(anchor, replacement, 1)
+    text = apply_hunks(text, hunks)
 
     if not backup.exists():
         write(backup, original, newline)
@@ -118,34 +167,59 @@ def patch_file(script_root, rel_path, hunks):
     return True, f"patched: {rel_path} ({len(hunks)} hook{'s' if len(hunks) != 1 else ''})"
 
 
-def revert_file(script_root, rel_path):
-    target = script_root / rel_path
+def drop_backup(script_root, rel_path):
     backup = backup_path(script_root, rel_path)
     if not backup.exists():
-        if target.is_file() and MARKER in read(target)[0]:
-            return False, (
-                f"{rel_path} is patched but its backup under {BACKUP_DIR_NAME}/ is "
-                "gone. Verify the game files through Steam to restore it."
-            )
-        return True, f"not patched: {rel_path}"
-
-    # Only put the backup back over a file that still carries hooks. An unmarked
-    # file is one a game update has already replaced, and the backup is older
-    # than it; restoring would be a downgrade, so the stale copy is simply
-    # dropped and the game's own file left alone.
-    if target.is_file() and MARKER not in read(target)[0]:
-        backup.unlink()
-        return True, f"already vanilla (game-updated since install): {rel_path}"
-
-    text, newline = read(backup)
-    write(target, text, newline)
+        return
     backup.unlink()
     # Leave no empty scaffolding behind in the game install.
     for parent in backup.parents:
         if parent == script_root.parent or not parent.is_dir() or any(parent.iterdir()):
             break
         parent.rmdir()
-    return True, f"reverted: {rel_path}"
+
+
+def revert_file(script_root, rel_path, hunks=None):
+    """Puts one game file back the way the game shipped it.
+
+    Prefers undoing this version's hooks in place over restoring the backup, for
+    the reason in unpatch(): the backup can predate a game update, and writing it
+    back would quietly revert that update - which has broken a player's install
+    once already. The backup remains the fallback for hooks this version doesn't
+    recognise, and `hunks` is None when the caller has no hook list to undo with
+    (--revert-all, clearing out a v1.0 install).
+    """
+    target = script_root / rel_path
+    backup = backup_path(script_root, rel_path)
+    target_text, target_newline = read(target) if target.is_file() else (None, None)
+
+    if target_text is not None and MARKER not in target_text:
+        # Already the game's own file: a game update replaced it, or the player
+        # verified integrity. Any backup beside it is older than what is there.
+        if backup.exists():
+            drop_backup(script_root, rel_path)
+            return True, f"already vanilla (game-updated since install): {rel_path}"
+        return True, f"not patched: {rel_path}"
+
+    if target_text is not None and hunks:
+        pristine = unpatch(target_text, hunks)
+        if pristine is not None:
+            write(target, pristine, target_newline)
+            drop_backup(script_root, rel_path)
+            return True, f"reverted: {rel_path}"
+
+    if not backup.exists():
+        if target_text is not None:
+            return False, (
+                f"{rel_path} is patched but its backup under {BACKUP_DIR_NAME}/ is "
+                "gone. Verify the game files through Steam to restore it."
+            )
+        return True, f"not patched: {rel_path}"
+
+    text, newline = read(backup)
+    write(target, text, newline)
+    drop_backup(script_root, rel_path)
+    return True, f"reverted from backup: {rel_path}"
 
 
 def revert_everything(script_root):
@@ -199,7 +273,7 @@ def main():
     ok = True
     for rel_path, hunks in load_hooks(args.hooks).items():
         if args.revert:
-            succeeded, message = revert_file(args.script_root, rel_path)
+            succeeded, message = revert_file(args.script_root, rel_path, hunks)
         else:
             succeeded, message = patch_file(args.script_root, rel_path, hunks)
         print(f"  {message}", file=sys.stdout if succeeded else sys.stderr)
