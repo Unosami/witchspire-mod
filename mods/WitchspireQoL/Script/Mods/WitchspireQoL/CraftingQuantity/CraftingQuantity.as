@@ -69,10 +69,10 @@ namespace CraftingQuantity
     // Ctrl wins when both are held: scaling is the more specialised of the two.
     int GetActiveMode()
     {
-        if (ModSettings::ScaleCraftingQuantityEnabled.GetBool() && IsCtrlHeld())
+        if (QoLSettings::ScaleCraftingQuantityEnabled.GetBool() && IsCtrlHeld())
             return ModeScale;
 
-        if (ModSettings::BulkCraftingQuantityEnabled.GetBool() && IsShiftHeld())
+        if (QoLSettings::BulkCraftingQuantityEnabled.GetBool() && IsShiftHeld())
             return ModeBulk;
 
         return ModeNone;
@@ -379,7 +379,7 @@ namespace CraftingQuantity
      */
     UCommonButtonBase CreateMinButton(UUserWidget Owner, UCommonButtonBase Existing, UCommonButtonBase MaxButton)
     {
-        if (!ModSettings::CraftingMinButtonEnabled.GetBool())
+        if (!QoLSettings::CraftingMinButtonEnabled.GetBool())
             return nullptr;
 
         if (Owner == nullptr || MaxButton == nullptr)
@@ -542,7 +542,7 @@ namespace CraftingQuantity
         WidenAmountField(AmountField);
         MatchButtonSize(MaxButton, MinButton, MaxWidth, MinWidth, MaxHeight);
 
-        if (ModSettings::CraftingUiDebugEnabled.GetBool())
+        if (QoLSettings::CraftingUiDebugEnabled.GetBool())
             LogLine(f"  sizing: hints {DecreaseWidth}/{IncreaseWidth}, max {MaxWidth}x{MaxHeight}, min {MinWidth}");
 
         return true;
@@ -574,7 +574,7 @@ namespace CraftingQuantity
         // No world-context argument: Binds.Cache lists one, but __WorldContext
         // parameters are filled in by the engine and don't appear in the
         // signature script sees.
-        System::PrintString(f"[WitchspireMod] {Message}", false, true);
+        System::PrintString(f"[WitchspireQoL] {Message}", false, true);
     }
 
     FString DescribeWidget(UWidget Widget)
@@ -646,7 +646,7 @@ namespace CraftingQuantity
         UCommonTextBlock IncreaseHint,
         UCommonButtonBase MinButton)
     {
-        if (!ModSettings::CraftingUiDebugEnabled.GetBool())
+        if (!QoLSettings::CraftingUiDebugEnabled.GetBool())
             return;
 
         const FString OwnerDesc = DescribeWidget(Owner);

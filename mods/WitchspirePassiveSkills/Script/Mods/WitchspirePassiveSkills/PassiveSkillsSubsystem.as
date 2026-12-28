@@ -56,7 +56,7 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
         TimeSinceRefresh = 0;
         UpdateTrackedPlayers();
 
-        const bool bEnabled = ModSettings::PassiveSkillsEnabled.GetBool();
+        const bool bEnabled = SkillSettings::Enabled.GetBool();
         if (bEnabled != bWasEnabled)
         {
             bWasEnabled = bEnabled;
@@ -140,13 +140,13 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
         if (SkillsComp == nullptr || SkillsComp.MaxLevel < 2)
             return;
 
-        if (ModSettings::PassiveSkillsMaxLevel.GetInt() != SkillsComp.MaxLevel)
-            ModSettings::PassiveSkillsMaxLevel.SetInt(SkillsComp.MaxLevel);
+        if (SkillSettings::MaxSkillLevel.GetInt() != SkillsComp.MaxLevel)
+            SkillSettings::MaxSkillLevel.SetInt(SkillsComp.MaxLevel);
 
         // Logged on the first read rather than only when it differs from the
         // console variable's default: "no line in the log" is not an answer
         // anyone should have to interpret.
-        if (bLoggedMaxLevel || !ModSettings::PassiveSkillsDebug.GetBool())
+        if (bLoggedMaxLevel || !SkillSettings::LogDetail.GetBool())
             return;
 
         bLoggedMaxLevel = true;
@@ -163,7 +163,7 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
      */
     private void LogBondingAttributes(UHercAbilityComponent AbilityComp)
     {
-        if (!ModSettings::PassiveSkillsDebug.GetBool())
+        if (!SkillSettings::LogDetail.GetBool())
             return;
 
         if (AbilityComp.Owner != Game::GetLocalPlayer())
@@ -236,7 +236,7 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
         ApplyEffect(AbilityComp, UPassiveSkillGE_Broom,
                     PassiveSkills::GetMultiplierBonus(PassiveSkills::GetSkillLevel(Player, PassiveSkills::TagFlying)));
 
-        if (ModSettings::PassiveSkillsDebug.GetBool())
+        if (SkillSettings::LogDetail.GetBool())
         {
             const FName PlayerName = Player.GetName();
             PassiveSkills::LogLine(f"refreshed effects on {PlayerName}");

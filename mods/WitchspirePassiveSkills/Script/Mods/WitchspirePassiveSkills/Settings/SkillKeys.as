@@ -1,125 +1,62 @@
 /**
- * Rebindable hotkeys shared by every mod in this repo, plus the rule for when a
- * hotkey pressed out in the world should act at all.
+ * The rebindable key that opens this mod's settings menu, and the key list its
+ * rebind prompt scans.
  *
- * A binding is stored as the key's FName - "H", "Period", "F1" - which is both
+ * A binding is stored as the key's FName - "F2", "K", "Period" - which is both
  * what EKeys:: calls the key and what FKey(FName) resolves, so a binding reads
  * and sets just as well from the console as from the settings menu:
- *     WitchspireMod.Keys.HotDeposit Period
+ *     WitchspireSkills.Keys.SettingsMenu K
  *
- * None of it survives a restart, and nothing here can change that: this build
+ * It does not survive a restart, and nothing here can change that: this build
  * binds no file or config write to Angelscript (checked against Binds.Cache and
  * the bound FConsoleVariable API, which is Get/Set only), so a console variable
  * is as persistent as a mod setting gets - one session. Re-bind after launching,
- * or set the variables from the console.
+ * or set the variable from the console.
+ *
+ * Deliberately a copy of the same scaffolding in Witchspire Quality of Life
+ * rather than something shared: the two mods install separately, so a file in
+ * one cannot be relied on by the other, and names that clashed would stop the
+ * game's whole script set from compiling. Hence SkillKeys/SkillSettings here
+ * against QoLKeys/QoLSettings there - install both and you get two menus, F2 and
+ * F1, each listing only its own mod's settings.
  */
-namespace ModKeys
+namespace SkillKeys
 {
-    const FConsoleVariable SettingsMenu("WitchspireMod.Keys.SettingsMenu", "F1");
-    const FConsoleVariable AutoRun("WitchspireMod.Keys.AutoRun", "H");
-    const FConsoleVariable HotDeposit("WitchspireMod.Keys.HotDeposit", "Period");
+    const FConsoleVariable SettingsMenu("WitchspireSkills.Keys.SettingsMenu", "F2");
 
-    // The settings menu draws a row per binding, so the bindings have to be
-    // enumerable; Angelscript has no mutable globals and no script enum would
-    // buy anything here, so plain const ints stand in for one. A new binding
-    // means a new id, a branch in each lookup below, and a bigger ActionCount.
-    const int ActionSettingsMenu = 0;
-    const int ActionAutoRun = 1;
-    const int ActionHotDeposit = 2;
-    const int ActionCount = 3;
+    // F2 rather than F1 so that installing this alongside Witchspire Quality of
+    // Life does not land both menus on the same key. Nothing in the base game
+    // binds either.
+    const FString DefaultKeyName = "F2";
 
-    // if/else rather than switch throughout: Angelscript case labels want a
-    // literal or an enum value, and the game's own switches only ever use enum
-    // values - a const-int label is untested ground not worth standing on.
-    FString GetLabel(int Action)
+    FString GetKeyName()
     {
-        if (Action == ActionSettingsMenu)
-            return "Open this settings menu";
-        if (Action == ActionAutoRun)
-            return "Auto-run on / off";
-        if (Action == ActionHotDeposit)
-            return "Hot deposit to nearby chests";
-        return "";
+        return SettingsMenu.GetString();
     }
 
-    FString GetDefaultKeyName(int Action)
+    void SetKeyName(const FString& KeyName)
     {
-        if (Action == ActionSettingsMenu)
-            return "F1";
-        if (Action == ActionAutoRun)
-            return "H";
-        if (Action == ActionHotDeposit)
-            return "Period";
-        return "";
+        SettingsMenu.SetString(KeyName);
     }
 
-    FString GetKeyName(int Action)
+    void ResetKey()
     {
-        if (Action == ActionSettingsMenu)
-            return SettingsMenu.GetString();
-        if (Action == ActionAutoRun)
-            return AutoRun.GetString();
-        if (Action == ActionHotDeposit)
-            return HotDeposit.GetString();
-        return "";
-    }
-
-    void SetKeyName(int Action, const FString& KeyName)
-    {
-        if (Action == ActionSettingsMenu)
-            SettingsMenu.SetString(KeyName);
-        else if (Action == ActionAutoRun)
-            AutoRun.SetString(KeyName);
-        else if (Action == ActionHotDeposit)
-            HotDeposit.SetString(KeyName);
-    }
-
-    void ResetKey(int Action)
-    {
-        SetKeyName(Action, GetDefaultKeyName(Action));
+        SetKeyName(DefaultKeyName);
     }
 
     // An unknown name produces an FKey no input ever matches, so a typo in the
     // console disables the binding instead of breaking anything.
-    FKey GetKey(int Action)
+    FKey GetKey()
     {
         // Built in two steps rather than FKey(FName(...)): the game's own
         // FString-to-FName conversions are all written out this way.
-        const FName KeyName = FName(GetKeyName(Action));
+        const FName KeyName = FName(GetKeyName());
         return FKey(KeyName);
     }
 
-    bool WasPressed(APlayerController PC, int Action)
+    bool WasPressed(APlayerController PC)
     {
-        return PC != nullptr && PC.WasInputKeyJustPressed(GetKey(Action));
-    }
-
-    /**
-     * True while a hotkey pressed in the world should act.
-     *
-     * APlayerController keeps reporting key presses while the UI owns input, so
-     * without this the chest rename box would read "." as a deposit and the
-     * pause menu would read "H" as auto-run. Only the stacked menu layers are
-     * checked: the player inventory and chest panels are part of the HUD widget
-     * itself rather than pushed onto a stack, so hotkeys still work with a chest
-     * open - which is where you want them.
-     *
-     * The mod's own ImGui window gets its own flag because it is drawn outside
-     * the game's widget layers entirely.
-     */
-    bool GameplayHotkeysAllowed()
-    {
-        if (ModSettings::SettingsMenuOpen.GetBool())
-            return false;
-
-        AHercHUD HUD = Game::GetHUD();
-        if (HUD == nullptr || HUD.GameLayout == nullptr)
-            return true;
-
-        return HUD.GetActiveWidgetInLayer(EUILayer::GameMenu) == nullptr
-            && HUD.GetActiveWidgetInLayer(EUILayer::GameModal) == nullptr
-            && HUD.GetActiveWidgetInLayer(EUILayer::Menu) == nullptr
-            && HUD.GetActiveWidgetInLayer(EUILayer::MenuModal) == nullptr;
+        return PC != nullptr && PC.WasInputKeyJustPressed(GetKey());
     }
 
     /**
@@ -133,7 +70,7 @@ namespace ModKeys
      *
      * Left out on purpose: Escape, which cancels the prompt; the three main
      * mouse buttons, since the click that starts the prompt would bind itself;
-     * and gamepad keys, which these mods don't handle.
+     * and gamepad keys, which this mod doesn't handle.
      */
     void BuildBindableKeys(TArray<FKey>& OutKeys)
     {

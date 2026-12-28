@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-    Installs the Witchspire mods in this folder into the game.
+    Installs the Witchspire mod in this folder into the game.
 
 .DESCRIPTION
     Two things happen:
 
-      1. Every .as file under Script\Mods is copied into the game's live
-         Hercules\Script\Mods folder. Witchspire recompiles that folder from
-         source on every launch, even in the Shipping build, which is what makes
-         a plain source drop-in work at all.
+      1. Every .as file the mod ships is copied into its own folder under the
+         game's live Hercules\Script\Mods. Witchspire recompiles that folder
+         from source on every launch, even in the Shipping build, which is what
+         makes a plain source drop-in work at all.
 
       2. A handful of small hooks are applied inside the game's own scripts.
          Angelscript cannot override or monkey-patch an existing class, and the
@@ -26,15 +26,26 @@
     Safe to re-run: an already-patched file is rolled back to pristine and
     re-patched, so hooks are refreshed rather than stacked.
 
+    Each mod keeps to its own folder under Mods and its own list of game files,
+    so installing Witchspire Quality of Life and Witchspire Passive Skill
+    Effects together is safe in either order, and removing one leaves the other
+    working.
+
 .PARAMETER GamePath
     The Witchspire install folder - the one containing "Hercules". Found
     automatically from Steam when omitted.
 
 .PARAMETER Revert
-    Remove the mods and restore every game file from its backup.
+    Remove this mod and restore the game files it touched from their backups.
 
 .PARAMETER DryRun
     Print what would change and write nothing.
+
+.PARAMETER Mod
+    Which mod to install, when running from a checkout of the repo rather than
+    from a release download - the name of a folder under mods\. Ignored (and
+    unnecessary) when this script sits next to the mod it installs, which is how
+    a release download is laid out.
 
 .EXAMPLE
     .\install.ps1
@@ -42,10 +53,13 @@
     .\install.ps1 -GamePath "D:\SteamLibrary\steamapps\common\Witchspire"
 .EXAMPLE
     .\install.ps1 -Revert
+.EXAMPLE
+    .\tools\install.ps1 -Mod WitchspireQoL          # from a checkout of the repo
 #>
 [CmdletBinding()]
 param(
     [string] $GamePath,
+    [string] $Mod,
     [switch] $Revert,
     [switch] $DryRun
 )
@@ -55,9 +69,22 @@ $ErrorActionPreference = 'Stop'
 
 $Marker          = 'WITCHSPIRE-MOD'
 $BackupDirName   = 'WitchspireModBackups'
-$RepoRoot        = Split-Path -Parent $PSScriptRoot
-$HooksFile       = Join-Path $PSScriptRoot 'hooks.json'
-$ModSourceRoot   = Join-Path (Join-Path $RepoRoot 'Script') 'Mods'
+$Root            = Split-Path -Parent $PSScriptRoot
+
+# A release download has hooks.json next to this script and the mod around it; a
+# checkout has one shared copy of this script and the mods under mods\.
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'hooks.json') -PathType Leaf) {
+    $ModRoot = $Root
+} else {
+    if (-not $Mod) {
+        Write-Host "Run this from a release download, or pass -Mod with one of:" -ForegroundColor Red
+        Get-ChildItem -LiteralPath (Join-Path $Root 'mods') -Directory | ForEach-Object { Write-Host "  $($_.Name)" }
+        exit 1
+    }
+    $ModRoot = Join-Path (Join-Path $Root 'mods') $Mod
+}
+
+$HooksFile = Join-Path (Join-Path $ModRoot 'tools') 'hooks.json'
 
 $script:Failed = $false
 
@@ -169,14 +196,13 @@ function Replace-Once {
 # Hooks
 #--------------------------------------------------------------------------
 
-# hooks.json is keyed by mod; a patch is applied per game file, so flatten to
-# by-file while keeping each file's hooks in their declared order.
+# hooks.json is keyed by feature; a patch is applied per game file, so flatten
+# to by-file while keeping each file's hooks in their declared order.
 function Get-HooksByFile {
-    $doc = Get-Content -LiteralPath $HooksFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $byFile = New-Object System.Collections.Specialized.OrderedDictionary
 
-    foreach ($modProperty in $doc.mods.PSObject.Properties) {
-        foreach ($hook in $modProperty.Value.hooks) {
+    foreach ($featureProperty in $script:HooksDoc.features.PSObject.Properties) {
+        foreach ($hook in $featureProperty.Value.hooks) {
             $relative = $hook.file.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
             if (-not $byFile.Contains($relative)) {
                 $byFile.Add($relative, (New-Object System.Collections.Generic.List[object]))
@@ -290,19 +316,26 @@ function Invoke-RevertFile {
 #--------------------------------------------------------------------------
 
 # Only .as files are copied: the game compiles everything it finds under
-# Hercules\Script, and there is no reason to leave this repo's own data files
+# Hercules\Script, and there is no reason to leave the mod's own data files
 # sitting in the game install.
+#
+# The target folder is replaced rather than merged, so a file dropped from a
+# later version of the mod doesn't linger in the game install and get compiled.
 function Copy-ModFiles {
-    param([string] $ModTarget)
+    param([string] $SourceRoot, [string] $ModTarget)
 
-    $sources = @(Get-ChildItem -LiteralPath $ModSourceRoot -Recurse -File -Filter '*.as')
+    $sources = @(Get-ChildItem -LiteralPath $SourceRoot -Recurse -File -Filter '*.as')
     if ($sources.Count -eq 0) {
-        Write-Problem "no .as files found under $ModSourceRoot - is this script still next to the mod folder?"
+        Write-Problem "no .as files found under $SourceRoot - is this script still next to the mod folder?"
         return
     }
 
+    if (-not $DryRun -and (Test-Path -LiteralPath $ModTarget)) {
+        Remove-Item -LiteralPath $ModTarget -Recurse -Force
+    }
+
     foreach ($file in $sources) {
-        $relative = $file.FullName.Substring($ModSourceRoot.Length).TrimStart([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+        $relative = $file.FullName.Substring($SourceRoot.Length).TrimStart([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
         $destination = Join-Path $ModTarget $relative
         if ($DryRun) { continue }
         $directory = Split-Path -Parent $destination
@@ -322,7 +355,19 @@ function Copy-ModFiles {
 #--------------------------------------------------------------------------
 
 if (-not (Test-Path -LiteralPath $HooksFile -PathType Leaf)) {
-    Write-Host "Could not find hooks.json next to this script ($HooksFile)." -ForegroundColor Red
+    Write-Host "Could not find the mod's hooks.json ($HooksFile)." -ForegroundColor Red
+    Write-Host "Extract the whole download and run the script from inside it."
+    exit 1
+}
+
+$script:HooksDoc = Get-Content -LiteralPath $HooksFile -Raw -Encoding UTF8 | ConvertFrom-Json
+$ModId   = $script:HooksDoc.mod.id
+$ModName = $script:HooksDoc.mod.name
+$ModMenuKey = $script:HooksDoc.mod.menuKey
+$ModSourceRoot = Join-Path (Join-Path (Join-Path $ModRoot 'Script') 'Mods') $ModId
+
+if (-not (Test-Path -LiteralPath $ModSourceRoot -PathType Container)) {
+    Write-Host "Could not find the mod's scripts at $ModSourceRoot." -ForegroundColor Red
     Write-Host "Extract the whole download and run the script from inside it."
     exit 1
 }
@@ -346,12 +391,14 @@ if (-not (Test-Path -LiteralPath $ScriptRoot -PathType Container)) {
     exit 1
 }
 
-$ModTarget = Join-Path $ScriptRoot 'Mods'
+$ModsRoot  = Join-Path $ScriptRoot 'Mods'
+$ModTarget = Join-Path $ModsRoot $ModId
 $hooksByFile = Get-HooksByFile
 
 if ($DryRun) { Write-Step "Dry run - nothing will be written." }
 
 if ($Revert) {
+    Write-Step "Removing $ModName"
     Write-Step "Hooks in the game's own scripts:"
     foreach ($relative in $hooksByFile.Keys) {
         Invoke-RevertFile -ScriptRoot $ScriptRoot -Relative $relative
@@ -367,8 +414,15 @@ if ($Revert) {
     } else {
         Write-Step "Nothing installed at: $ModTarget"
     }
+
+    # Leave no empty Mods folder behind once the last mod is gone.
+    if (-not $DryRun -and (Test-Path -LiteralPath $ModsRoot) -and
+        ((Get-ChildItem -LiteralPath $ModsRoot -Force | Measure-Object).Count -eq 0)) {
+        Remove-Item -LiteralPath $ModsRoot -Force
+    }
 } else {
-    Copy-ModFiles -ModTarget $ModTarget
+    Write-Step "Installing $ModName"
+    Copy-ModFiles -SourceRoot $ModSourceRoot -ModTarget $ModTarget
 
     Write-Step "Hooks in the game's own scripts:"
     foreach ($relative in $hooksByFile.Keys) {
@@ -376,8 +430,8 @@ if ($Revert) {
     }
 
     if (-not $script:Failed -and -not $DryRun) {
-        Write-Step "Launch the game normally through Steam. Press F1 in game for the mod settings menu."
-        Write-Step "To remove everything again, run Uninstall.bat (or install.ps1 -Revert)."
+        Write-Step "Launch the game normally through Steam. Press $ModMenuKey in game for this mod's settings."
+        Write-Step "To remove it again, run Uninstall.bat (or install.ps1 -Revert)."
     }
 }
 

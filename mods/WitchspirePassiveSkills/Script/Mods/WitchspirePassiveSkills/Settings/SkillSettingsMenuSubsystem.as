@@ -1,11 +1,11 @@
 /**
- * Opens and closes the mod settings window (F1 by default; rebindable from
+ * Opens and closes this mod's settings window (F2 by default; rebindable from
  * inside the window itself). Deliberately independent of the game's own ImGui
  * debug menu (Core/ImGuiDebugMenu), which is gated behind
  * CVar::Cheats::DeveloperMode and nested in a developer-facing menu tree - this
  * is meant to be a normal, always-available player-facing panel.
  */
-class UModSettingsMenuSubsystem : UScriptWorldSubsystem
+class USkillSettingsMenuSubsystem : UScriptWorldSubsystem
 {
     private UImGuiDebugMenuWindow Window = nullptr;
 
@@ -21,14 +21,14 @@ class UModSettingsMenuSubsystem : UScriptWorldSubsystem
         // window I just rebound". The window raises a one-shot flag for it;
         // clearing it unconditionally keeps the swallow to a single frame
         // whichever order the tick and the ImGui draw happen to run in.
-        const bool bSkipThisPress = ModSettings::SettingsMenuKeyJustRebound.GetBool();
+        const bool bSkipThisPress = SkillSettings::SettingsMenuKeyJustRebound.GetBool();
         if (bSkipThisPress)
-            ModSettings::SettingsMenuKeyJustRebound.SetBool(false);
+            SkillSettings::SettingsMenuKeyJustRebound.SetBool(false);
 
-        // Not gated on ModKeys::GameplayHotkeysAllowed: this key has to keep
-        // working while the panel it opened is up, which is exactly when that
-        // check says no.
-        if (!bSkipThisPress && ModKeys::WasPressed(PC, ModKeys::ActionSettingsMenu))
+        // Deliberately not gated on whether a game menu is open: this key has
+        // to keep working while the panel it opened is up, and a player reading
+        // their skills in the character screen is exactly who wants it.
+        if (!bSkipThisPress && SkillKeys::WasPressed(PC))
             ToggleMenu(PC.LocalPlayer);
     }
 
@@ -46,7 +46,7 @@ class UModSettingsMenuSubsystem : UScriptWorldSubsystem
             // sequence against the game's own debug windows).
             UImGuiDebugMenuSubsystem::Show(LocalPlayer);
 
-            Window = UImGuiDebugMenuWindow::Create(LocalPlayer, UModSettingsWindow, n"ModSettings", nullptr, true);
+            Window = UImGuiDebugMenuWindow::Create(LocalPlayer, USkillSettingsWindow, n"WitchspireSkills", nullptr, true);
             if (Window == nullptr)
             {
                 UImGuiDebugMenuSubsystem::Hide(LocalPlayer);
@@ -55,14 +55,14 @@ class UModSettingsMenuSubsystem : UScriptWorldSubsystem
 
             Window.OnClosed.AddUFunction(this, n"OnWindowClosed");
             ImGuiModule::SetInputEnabled(true);
-            ModSettings::SettingsMenuOpen.SetBool(true);
+            SkillSettings::SettingsMenuOpen.SetBool(true);
         }
         else
         {
             CloseMenu(LocalPlayer);
             UImGuiDebugMenuSubsystem::Hide(LocalPlayer);
             ImGuiModule::SetInputEnabled(false);
-            ModSettings::SettingsMenuOpen.SetBool(false);
+            SkillSettings::SettingsMenuOpen.SetBool(false);
         }
     }
 
@@ -85,6 +85,6 @@ class UModSettingsMenuSubsystem : UScriptWorldSubsystem
         Window = nullptr;
         UImGuiDebugMenuSubsystem::Hide(Game::GetLocalPlayerController().LocalPlayer);
         ImGuiModule::SetInputEnabled(false);
-        ModSettings::SettingsMenuOpen.SetBool(false);
+        SkillSettings::SettingsMenuOpen.SetBool(false);
     }
 };

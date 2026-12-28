@@ -26,7 +26,7 @@ class UAutoRunSubsystem : UScriptWorldSubsystem
             while (bAutoRunByPlayerIndex.Num() <= Idx)
                 bAutoRunByPlayerIndex.Add(false);
 
-            if (!ModSettings::AutoRunEnabled.GetBool())
+            if (!QoLSettings::AutoRunEnabled.GetBool())
             {
                 if (bAutoRunByPlayerIndex[Idx])
                     SetAutoRun(Idx, false);
@@ -36,7 +36,7 @@ class UAutoRunSubsystem : UScriptWorldSubsystem
             // Gated so the toggle key isn't read out of a menu or a text box.
             // Only the toggle is gated, not the movement below: auto-run that is
             // already on keeps going while a menu is open, as it always has.
-            if (ModKeys::GameplayHotkeysAllowed() && ModKeys::WasPressed(PC, ModKeys::ActionAutoRun))
+            if (QoLKeys::GameplayHotkeysAllowed() && QoLKeys::WasPressed(PC, QoLKeys::ActionAutoRun))
                 SetAutoRun(Idx, !bAutoRunByPlayerIndex[Idx]);
 
             if (!bAutoRunByPlayerIndex[Idx])
@@ -77,6 +77,6 @@ class UAutoRunSubsystem : UScriptWorldSubsystem
         FString State = "off";
         if (bEnable)
             State = "on";
-        System::PrintString(f"[WitchspireMod] Auto-run {State}", false, true);
+        System::PrintString(f"[WitchspireQoL] Auto-run {State}", false, true);
     }
 }
