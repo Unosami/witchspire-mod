@@ -50,29 +50,35 @@ namespace CraftingQuantity
     // Behaviour
     //=========================================================================
 
-    bool IsShiftHeld()
-    {
-        // Same modifier check the game uses for shift-click in the inventory
-        // (UserInterface/HUD/HercHUD.as) - a Slate-level query, so it works while
-        // the UI owns input, unlike APlayerController::IsInputKeyDown.
-        const FSlateModifierKeysState KeysState = Input::GetModifierKeysState();
-        return Input::ModifierKeysState_IsShiftDown(KeysState);
-    }
-
-    bool IsCtrlHeld()
-    {
-        const FSlateModifierKeysState KeysState = Input::GetModifierKeysState();
-        return Input::ModifierKeysState_IsControlDown(KeysState)
-            || Input::ModifierKeysState_IsCommandDown(KeysState);
-    }
-
-    // Ctrl wins when both are held: scaling is the more specialised of the two.
+    /**
+     * Which modifier a +/- click is currently being held with.
+     *
+     * Ctrl wins when both are held: scaling is the more specialised of the two.
+     *
+     * The modifier state is read once for both questions. This runs from
+     * UWorkstationWidget::Tick, so it is a per-frame cost for as long as a
+     * station is open, and asking Slate twice for one frame's answer is the kind
+     * of thing that is free until it is in a tick.
+     *
+     * Slate rather than APlayerController::IsInputKeyDown, which is the same
+     * check the game uses for shift-click in the inventory
+     * (UserInterface/HUD/HercHUD.as): a workstation menu owns input, so the
+     * controller sees nothing while one is up.
+     */
     int GetActiveMode()
     {
-        if (QoLSettings::ScaleCraftingQuantityEnabled.GetBool() && IsCtrlHeld())
+        const bool bWantScale = QoLSettings::ScaleCraftingQuantityEnabled.GetBool();
+        const bool bWantBulk = QoLSettings::BulkCraftingQuantityEnabled.GetBool();
+        if (!bWantScale && !bWantBulk)
+            return ModeNone;
+
+        const FSlateModifierKeysState KeysState = Input::GetModifierKeysState();
+
+        if (bWantScale && (Input::ModifierKeysState_IsControlDown(KeysState)
+                           || Input::ModifierKeysState_IsCommandDown(KeysState)))
             return ModeScale;
 
-        if (QoLSettings::BulkCraftingQuantityEnabled.GetBool() && IsShiftHeld())
+        if (bWantBulk && Input::ModifierKeysState_IsShiftDown(KeysState))
             return ModeBulk;
 
         return ModeNone;

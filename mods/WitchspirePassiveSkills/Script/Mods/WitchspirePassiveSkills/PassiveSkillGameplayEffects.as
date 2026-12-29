@@ -27,9 +27,10 @@
  * UActionAttributeCostCalculationEffect in Gameplay/Attributes/ActionAttributeSet.as.
  */
 
-// Shorthand for the one SetByCaller tag every effect below reads its magnitude
-// from. It is the game's tag, used the same way by FPassiveEffect (item and
-// familiar rarity passives) in Gameplay/ItemRarity/ItemRaritySettings.as.
+// Every effect below reads its magnitude from the one SetByCaller tag,
+// Effects.Set.Magnitude. It is the game's own tag, used the same way by
+// FPassiveEffect (item and familiar rarity passives) in
+// Gameplay/ItemRarity/ItemRaritySettings.as.
 
 UCLASS()
 class UPassiveSkillGE_WandDamage : UGameplayEffect

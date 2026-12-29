@@ -15,7 +15,7 @@
  * so this file only needs to exist under the Angelscript root for the mod to be
  * "installed" - no registration and no edits to the game's own scripts.
  *
- * Three things worth knowing about the result:
+ * Four things worth knowing about the result:
  *   - The hotbar is left alone unless the settings menu says otherwise. The
  *     chest UI's own "Store All" skips it too whenever there is anything else to
  *     store, and a key pressed out in the world has more reason to: nothing is
@@ -169,7 +169,22 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             return;
         }
 
-        const int FirstSlot = QoLSettings::HotDepositIncludeHotbar.GetBool() ? 0 : Player.HotbarComp.GetSlotCount();
+        // The hotbar component is null-checked the same way the inventory one
+        // is: both are BindWidget-style components that exist for a live player
+        // and not necessarily for one mid-spawn, and a null dereference here
+        // would unwind Tick rather than log a reason.
+        int FirstSlot = 0;
+        if (!QoLSettings::HotDepositIncludeHotbar.GetBool())
+        {
+            if (Player.HotbarComp == nullptr)
+            {
+                LogLine("Hot deposit: pressed, but the player has no hotbar component to skip past");
+                return;
+            }
+
+            FirstSlot = Player.HotbarComp.GetSlotCount();
+        }
+
         const int LastSlot = PlayerInventory.GetCapacity() - 1;
         if (FirstSlot > LastSlot)
         {

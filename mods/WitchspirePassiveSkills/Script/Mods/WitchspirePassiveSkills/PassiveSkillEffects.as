@@ -867,27 +867,6 @@ namespace PassiveSkills
         return f" (+{Flat} total)";
     }
 
-    /**
-     * The same parenthetical for attributes that already hold a fraction of
-     * their own - "+23% spirit lingering chance (+27% total)".
-     *
-     * Unlike GetFlatSuffix this reports the attribute's whole current value,
-     * not just this mod's share, because that value is additive and shared: the
-     * game's own successive-fail mechanic stacks into the same attribute, so
-     * the total is what the next roll will actually use.
-     */
-    FString GetAdditivePercentSuffix(UHercAbilityComponent AbilityComp, const FGameplayAttribute& Attribute)
-    {
-        if (AbilityComp == nullptr)
-            return "";
-
-        const int Total = Math::RoundToInt(AbilityComp.GetAttributeCurrentValue(Attribute, 0) * 100.0f);
-        if (Total <= 0)
-            return "";
-
-        return f" (+{Total}% total)";
-    }
-
     // Broom speeds are held in centimetres per second, so this one reads in
     // metres rather than as a raw attribute value.
     FString GetBroomSpeedSuffix(UHercAbilityComponent AbilityComp, int Level)
@@ -1201,7 +1180,8 @@ namespace PassiveSkills
     /**
      * The skills whose bonus folds into the tooltip's damage line.
      *
-     * Wands and spellblades only. Sickles and pickaxes are affected by Logging
+     * The three weapon types only - wands, spellblades and staffs. Sickles and
+     * pickaxes are affected by Logging
      * and Mining just as much, but they carry no damage line to fold into -
      * that line comes from an equipment fragment the tools don't have - so they
      * take a row of their own from AddItemSkillRows instead.

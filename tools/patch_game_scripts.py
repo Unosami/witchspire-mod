@@ -158,16 +158,28 @@ def patch_file(script_root, rel_path, hunks):
         # up reverting a game patch. The file in front of us is the pristine new
         # version, so it becomes the backup.
         write(backup, original, newline)
+        print(f"  refreshed backup after a game update: {rel_path}")
 
     text = original
 
     for anchor, _ in hunks:
         count = text.count(anchor)
         if count != 1:
+            # The pristine text recovered above is written back before giving
+            # up. Otherwise a file that still held the *previous* version's
+            # hooks keeps them, while the mod's own scripts beside it have
+            # already been replaced with this version's - so those hooks can
+            # call functions that no longer exist, which fails the game's whole
+            # script compile at a startup dialog. Vanilla plus a missing feature
+            # is the safe way to fail.
+            if MARKER in target.read_bytes().decode("utf-8"):
+                write(target, text, newline)
+
             return False, (
                 f"{rel_path}: expected exactly one match for an anchor, found {count}. "
                 "The game was probably updated; the hook needs re-checking against "
-                "the new source before it can be applied."
+                "the new source before it can be applied. The file has been left as "
+                "the game's own code."
             )
 
     text = apply_hunks(text, hunks)

@@ -12,12 +12,17 @@ class UAutoRunSubsystem : UScriptWorldSubsystem
 {
     // Keyed by local player index, since Gameplay::GetNumPlayerControllers()
     // can report more than one in local multiplayer.
-    TArray<bool> bAutoRunByPlayerIndex;
+    private TArray<bool> bAutoRunByPlayerIndex;
 
     UFUNCTION(BlueprintOverride)
     void Tick(float DeltaTime)
     {
-        for (int Idx = 0; Idx < Gameplay::GetNumPlayerControllers(); Idx++)
+        // Read once rather than per iteration: it is the loop's bound, so in the
+        // loop header it is a call per player per frame for a number that cannot
+        // change inside the body.
+        const int ControllerCount = Gameplay::GetNumPlayerControllers();
+
+        for (int Idx = 0; Idx < ControllerCount; Idx++)
         {
             APlayerController PC = Gameplay::GetPlayerController(Idx);
             if (PC == nullptr || !PC.IsLocalController())

@@ -323,8 +323,20 @@ function Invoke-PatchFile {
     foreach ($hook in $Hooks) {
         $count = Measure-Occurrence -Haystack $text -Needle $hook.anchor
         if ($count -ne 1) {
+            # The pristine text recovered above is written back before giving up.
+            # Otherwise a file that still held the *previous* version's hooks
+            # keeps them, while the mod's own scripts beside it have already been
+            # replaced with this version's - so those hooks can call functions
+            # that no longer exist, which fails the game's whole script compile
+            # at a startup dialog. Vanilla plus a missing feature is the safe way
+            # to fail. Matches patch_game_scripts.py.
+            if (-not $DryRun -and (Read-GameText -Path $target).Text.Contains($Marker)) {
+                Write-GameText -Path $target -Text $text -Newline $source.Newline
+            }
+
             Write-Problem ("${Relative}: expected exactly one match for an anchor, found $count. " +
-                           "The game was probably updated; the hook needs re-checking against the new source.")
+                           "The game was probably updated; the hook needs re-checking against the new " +
+                           "source. The file has been left as the game's own code.")
             return
         }
     }

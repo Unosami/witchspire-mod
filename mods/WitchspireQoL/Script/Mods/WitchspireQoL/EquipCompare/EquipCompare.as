@@ -69,57 +69,6 @@ namespace EquipCompare
     }
 
     /**
-     * Whatever is currently in the slot this item would equip to, or null if
-     * there is nothing worth comparing against.
-     *
-     * The slot comes from the hovered item's own UItemFragment_Equipment rather
-     * than from UEquipmentComponent::FindEquipmentSlotFromItemStack, which
-     * answers the different question of where this stack is equipped right now
-     * - null for the one case that matters, an item sitting in a bag.
-     */
-    UItemStack FindEquippedCounterpart(const UItemStack Hovered)
-    {
-        if (Hovered == nullptr)
-            return nullptr;
-
-        const UItemDefinition ItemDefinition = Hovered.GetItemDefinition();
-        if (ItemDefinition == nullptr)
-            return nullptr;
-
-        const UItemFragment_Equipment EquipmentFrag = ItemDefinition.GetFragment_Equipment();
-        if (EquipmentFrag == nullptr || !EquipmentFrag.EquipsToSlot.IsValid())
-            return nullptr;
-
-        // Familiars go in an equipment slot too, and their tooltip is about a
-        // creature's level and bond rather than anything comparable.
-        if (EquipmentFrag.EquipsToSlot == GameplayTags::EquipmentSlot_Familiar)
-            return nullptr;
-
-        APlayerCharacter Player = Game::GetLocalPlayer();
-        if (Player == nullptr)
-            return nullptr;
-
-        UEquipmentComponent EquipmentComp = UEquipmentComponent::Get(Player);
-        if (EquipmentComp == nullptr)
-            return nullptr;
-
-        UHercEquipmentInstance EquipmentInstance = FindEquipmentInSlot(EquipmentComp, EquipmentFrag.EquipsToSlot);
-        if (EquipmentInstance == nullptr)
-            return nullptr;
-
-        UItemStack Equipped = EquipmentInstance.GetItemStack();
-        if (!IsValid(Equipped) || Equipped.GetItemDefinition() == nullptr)
-            return nullptr;
-
-        // Hovering the thing you are already wearing: comparing it with itself
-        // would say "same as equipped", which is true and useless.
-        if (Equipped == Hovered)
-            return nullptr;
-
-        return Equipped;
-    }
-
-    /**
      * What is in a slot, following the numbered sub-slots a few slot types are
      * really made of.
      *
@@ -463,13 +412,19 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
     }
 
     /**
-     * EquipCompare::FindEquippedCounterpart, with a reason recorded for each
-     * way it can come back empty.
+     * Whatever is currently in the slot this item would equip to, with a reason
+     * recorded for each way it can come back empty.
      *
-     * Deliberately a second copy of the walk rather than a flag on the shared
-     * one: the shared version is the thing the rows presentation calls and has
-     * no business knowing about diagnostics, and the branches here are the
-     * whole point of the diagnostic.
+     * The slot comes from the hovered item's own UItemFragment_Equipment rather
+     * than from UEquipmentComponent::FindEquipmentSlotFromItemStack, which
+     * answers the different question of where this stack is equipped right now
+     * - null for the one case that matters, an item sitting in a bag.
+     *
+     * Both presentations go through here, so there is one walk rather than a
+     * plain one and a diagnostic one: recording the branch is cheap and the
+     * branches are the whole point of the diagnostic. The one thing it does
+     * beyond answering is the "You have this equipped" row, which belongs to the
+     * branch that finds it rather than to either presentation.
      */
     private UItemStack FindCounterpartAndExplain(UItemTooltipWidget Tooltip, const UItemStack Hovered, const FString& HoveredName)
     {

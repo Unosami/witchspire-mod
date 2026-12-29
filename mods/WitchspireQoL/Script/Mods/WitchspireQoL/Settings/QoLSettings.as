@@ -37,9 +37,10 @@ namespace QoLSettings
     // exists at all and what this does about it.
     const FConsoleVariable PickupRangeCollectOnSpawn("WitchspireQoL.PickupRange.CollectOnSpawn", true);
 
-    // Shows the running tally from UPickupRangeSubsystem::GetDiagnosticSummary
-    // in the settings menu. The gap between "appeared in range" and "collected"
-    // is the number to watch when this feature misbehaves.
+    // Shows the running tally from UPickupRangeSubsystem's GetDiagnosticCounts,
+    // GetDiagnosticGaveUp and GetDiagnosticAborts in the settings menu. The gap
+    // between "appeared in range" and "collected" is the number to watch when
+    // this feature misbehaves, and the other two lines say where it went.
     const FConsoleVariable PickupRangeDebug("WitchspireQoL.PickupRange.ShowCounters", false);
 
     // Equipment comparison (Script/Mods/WitchspireQoL/EquipCompare). Adds the

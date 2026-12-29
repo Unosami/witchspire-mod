@@ -231,8 +231,12 @@ class UPickupRangeSubsystem : UScriptWorldSubsystem
         if (Pickup == nullptr || Pickup.InteractableComponent == nullptr)
             return;
 
+        // Two scans collapsed into one for the common case. A newly dropped
+        // pickup is not in this list at all, and a loot burst registers a dozen
+        // of them in a single frame.
         const bool bRestoredFromSave = RestoredFromSave.Contains(Pickup);
-        RestoredFromSave.Remove(Pickup);
+        if (bRestoredFromSave)
+            RestoredFromSave.Remove(Pickup);
 
         if (FindTracked(Pickup) >= 0)
             return;

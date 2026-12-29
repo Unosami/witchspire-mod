@@ -83,7 +83,17 @@ class USkillSettingsMenuSubsystem : UScriptWorldSubsystem
     private void OnWindowClosed()
     {
         Window = nullptr;
-        UImGuiDebugMenuSubsystem::Hide(Game::GetLocalPlayerController().LocalPlayer);
+
+        // Null-checked, unlike the open path, because this one is not driven by
+        // a keypress: the window is also closed when the world it belongs to is
+        // torn down, by which point there may be no local controller left. An
+        // Angelscript null dereference is not catchable, so it would take the
+        // rest of this function - including the input hand-back below - with it,
+        // leaving ImGui holding the mouse with no window on screen.
+        APlayerController PC = Game::GetLocalPlayerController();
+        if (PC != nullptr && PC.LocalPlayer != nullptr)
+            UImGuiDebugMenuSubsystem::Hide(PC.LocalPlayer);
+
         ImGuiModule::SetInputEnabled(false);
         SkillSettings::SettingsMenuOpen.SetBool(false);
     }

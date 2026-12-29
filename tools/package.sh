@@ -26,10 +26,14 @@ package_one() {
         return 1
     fi
 
+    # One interpreter for all three fields rather than three, read in a fixed
+    # order so the tab-separated line can be split positionally.
     local id name version
-    id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mod"]["id"])' "$hooks")"
-    name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mod"]["name"])' "$hooks")"
-    version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mod"]["version"])' "$hooks")"
+    IFS="$(printf '\t')" read -r id name version <<EOF
+$(python3 -c 'import json,sys
+mod = json.load(open(sys.argv[1]))["mod"]
+print("\t".join(mod[k] for k in ("id", "name", "version")))' "$hooks")
+EOF
 
     # One folder inside the zip, named like the download, so extracting it
     # anywhere leaves a tidy, self-contained kit.

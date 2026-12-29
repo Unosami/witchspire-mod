@@ -185,8 +185,10 @@ class UPassiveSkillEffectsSubsystem : UScriptWorldSubsystem
         PassiveSkills::LogLine(f"bonding attributes: Lingering_Element x{LingerMultiplier:.3f}, Lingering_SuccessiveFailBonus +{LingerPoints:.3f}, Bonding_Element x{BondMultiplier:.3f}");
     }
 
-    // The sum of every skill level this mod turns into a gameplay effect. Only
-    // used to notice change, never as a bonus.
+    // The sum of every skill level the player has, not only the ones this mod
+    // turns into a gameplay effect. Only used to notice change, never as a
+    // bonus, so the wider sum costs nothing and catches a level-up in a skill
+    // that later grows an effect.
     private int GetTrackedLevelTotal(APlayerCharacter Player) const
     {
         UPlayerSkillsComponent SkillsComp = Player.PlayerSkillsComp;

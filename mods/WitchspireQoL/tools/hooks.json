@@ -23,7 +23,7 @@
     "id": "WitchspireQoL",
     "name": "Witchspire Quality of Life",
     "menuKey": "F1",
-    "version": "2.2"
+    "version": "2.3"
   },
   "testedAgainst": {
     "steamAppId": "2679100",
@@ -98,13 +98,13 @@
       "hooks": [
         {
           "file": "UserInterface/Crafting/Workstations/WorkstationWidget.as",
-          "note": "1. The Min button and the +/- hint text are created once the widget exists.",
+          "note": "1. The widgets this mod adds to the quantity row, declared alongside the menu's own members so they live and die with it.",
           "anchor": "    private UWidget PrePopulateFocusedWidget;\n",
           "replacement": "    private UWidget PrePopulateFocusedWidget;\n\n    // WITCHSPIRE-MOD BEGIN (crafting quantity)\n    // Widgets this mod adds to the quantity row, plus the modifier mode the\n    // hint is currently showing. See Mods/CraftingQuantity/CraftingQuantity.as.\n    private UCommonTextBlock ModStepHintDecrease;\n    private UCommonTextBlock ModStepHintIncrease;\n    private UCommonButtonBase ModMinButton;\n    private int ModStepHintMode = -1;\n    private bool bModQuantityWidgetsSized = false;\n    // WITCHSPIRE-MOD END\n"
         },
         {
           "file": "UserInterface/Crafting/Workstations/WorkstationWidget.as",
-          "note": "2. Teardown, so nothing outlives the widget.",
+          "note": "2. The Min button and the +/- hint text are created at the end of Construct, once the menu's own buttons are bound. Construct runs again on a rebuild, which is why each create call is handed what it made last time and returns it unchanged if it is still in place.",
           "anchor": "            Button_SingleDecrease.OnButtonBaseClicked.AddUFunction(this, n\"OnSingleDecrease\");\n        }\n",
           "replacement": "            Button_SingleDecrease.OnButtonBaseClicked.AddUFunction(this, n\"OnSingleDecrease\");\n        }\n\n        // WITCHSPIRE-MOD BEGIN (crafting quantity)\n        ModStepHintDecrease = CraftingQuantity::CreateStepHint(this, ModStepHintDecrease, Button_SingleDecrease, true, \"-10\");\n        ModStepHintIncrease = CraftingQuantity::CreateStepHint(this, ModStepHintIncrease, Button_SingleIncrease, false, \"+10\");\n        ModMinButton = CraftingQuantity::CreateMinButton(this, ModMinButton, Button_SetMax);\n        if (ModMinButton != nullptr)\n        {\n            ModMinButton.OnButtonBaseClicked.AddUFunction(this, n\"ModOnSetMinCraft\");\n        }\n        CraftingQuantity::LogQuantityUi(this, Button_SingleIncrease, Button_SetMax, ModStepHintDecrease, ModStepHintIncrease, ModMinButton);\n        // WITCHSPIRE-MOD END\n\n"
         },
