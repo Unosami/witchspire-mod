@@ -23,7 +23,7 @@
     "id": "WitchspireQoL",
     "name": "Witchspire Quality of Life",
     "menuKey": "F1",
-    "version": "1.4"
+    "version": "2.2"
   },
   "testedAgainst": {
     "steamAppId": "2679100",
@@ -45,6 +45,51 @@
           "note": "Marks a pickup as one the world save is putting back rather than one that has just been dropped, so reloading a world doesn't hoover up everything left lying around. ActorLoaded runs before BeginPlay, so the mark is always in place by the time the hook above reads it. See UPickupRangeSubsystem::ShouldCollectOnAppearing.",
           "anchor": "    UFUNCTION(BlueprintOverride)\n    void ActorLoaded()\n    {\n        Init();\n    }\n",
           "replacement": "    UFUNCTION(BlueprintOverride)\n    void ActorLoaded()\n    {\n        // WITCHSPIRE-MOD BEGIN (pickup range)\n        PickupRange::OnPickupLoadedFromSave(this);\n        // WITCHSPIRE-MOD END\n\n        Init();\n    }\n"
+        }
+      ]
+    },
+    "EquipCompare": {
+      "description": "Equipment comparison: the damage, item level and rarity of a hovered equipment item against whatever is in that slot now, appended to the game's own item tooltip.",
+      "hooks": [
+        {
+          "file": "UserInterface/TooltipAnchor.as",
+          "note": "Hands the tooltip, and the anchor that owns it, to UEquipCompareSubsystem once the anchor has filled it in. The anchor comes too because UMenuAnchor::IsOpen is the only way to tell whether that tooltip is still on screen, which the second comparison box has to know. UTooltipAnchor rather than UItemTooltipWidget::SetUserData on purpose: SetUserData clears the attribute list it fills, so rows added from inside it would be wiped, and TooltipWidget.as is a file Witchspire Passive Skill Effects hooks - the two mods must keep to disjoint files or installing both fails. See Mods/WitchspireQoL/EquipCompare/EquipCompare.as.",
+          "anchor": "        auto Tooltip = GetWidget(UTooltipWidget);\n        if (Tooltip != nullptr)\n        {\n            Tooltip.SetUserData(InUserData);\n        }\n",
+          "replacement": "        auto Tooltip = GetWidget(UTooltipWidget);\n        if (Tooltip != nullptr)\n        {\n            Tooltip.SetUserData(InUserData);\n\n            // WITCHSPIRE-MOD BEGIN (equipment comparison)\n            EquipCompare::OnTooltipPopulated(this, Tooltip, InUserData);\n            // WITCHSPIRE-MOD END\n        }\n"
+        },
+        {
+          "file": "UserInterface/TooltipAnchor.as",
+          "note": "The other place a tooltip is populated: the first time the anchor has to build its widget, which fills it from the user data the anchor was already holding rather than through SetUserData above.",
+          "anchor": "            Tooltip = Cast<UTooltipWidget>(WidgetBlueprint::CreateWidget(MenuClass, GetOwningPlayer()));\n            Tooltip.SetUserData(UserData);\n",
+          "replacement": "            Tooltip = Cast<UTooltipWidget>(WidgetBlueprint::CreateWidget(MenuClass, GetOwningPlayer()));\n            Tooltip.SetUserData(UserData);\n\n            // WITCHSPIRE-MOD BEGIN (equipment comparison)\n            EquipCompare::OnTooltipPopulated(this, Tooltip, UserData);\n            // WITCHSPIRE-MOD END\n"
+        }
+      ]
+    },
+    "StackSplit": {
+      "description": "Ctrl+click an inventory slot to pick up half the stack, the same split the right-click menu offers.",
+      "hooks": [
+        {
+          "file": "UserInterface/Crafting/Inventory/InventoryWidget.as",
+          "note": "One more branch in the click chain, between the two Shift ones and the plain grab. GrabItemStackHalf is the game's own Split - rounding, the stack-of-one case and the GrabItemStackAmount call all come free. ProcessItemClicked lives on the base UInventoryWidget, so this reaches the bag, chests and workstation panels alike. See Mods/WitchspireQoL/StackSplit/StackSplit.as.",
+          "anchor": "            if (HUD.IsControlDown() && bShiftClick)\n            {\n                TransferAllItemStacks();\n            }\n            else if (bShiftClick)\n            {\n                TransferItemStack(true);\n            }\n            else\n            {\n                GrabItemStack();\n            }\n",
+          "replacement": "            if (HUD.IsControlDown() && bShiftClick)\n            {\n                TransferAllItemStacks();\n            }\n            else if (bShiftClick)\n            {\n                TransferItemStack(true);\n            }\n            // WITCHSPIRE-MOD BEGIN (stack split)\n            else if (StackSplit::ShouldGrabHalf(HUD, bShiftClick))\n            {\n                GrabItemStackHalf();\n            }\n            // WITCHSPIRE-MOD END\n            else\n            {\n                GrabItemStack();\n            }\n"
+        }
+      ]
+    },
+    "ScreenHotkeys": {
+      "description": "Lets this mod's hotkeys work while a game screen owns input. A press never reaches APlayerController once the inventory is up, so the key is read from the widget tree instead and offered to QoLKeys.",
+      "hooks": [
+        {
+          "file": "UserInterface/Crafting/Inventory/InventoryWidget.as",
+          "note": "The inventory, chest and workstation panels all derive from this one class, so a single preview handler covers every screen a hotkey might be pressed under. OnPreviewKeyDown tunnels from the window root down to the focused widget, so this sees the key whichever slot inside has focus, and it returns Unhandled so the game's own handling is untouched. See Mods/WitchspireQoL/Settings/QoLKeys.as.",
+          "anchor": "    void OnAttemptedInteractWhenDisabled()\n    {\n    }\n",
+          "replacement": "    void OnAttemptedInteractWhenDisabled()\n    {\n    }\n\n    // WITCHSPIRE-MOD BEGIN (hotkeys through screens)\n    UFUNCTION(BlueprintOverride)\n    FEventReply OnPreviewKeyDown(FGeometry MyGeometry, FKeyEvent InKeyEvent)\n    {\n        QoLKeys::NoteKeyPressedInUi(InKeyEvent);\n        return FEventReply::Unhandled();\n    }\n    // WITCHSPIRE-MOD END\n"
+        },
+        {
+          "file": "UserInterface/HUD/HUDWidget.as",
+          "note": "The inventory is a BindWidget inside the HUD widget, so the HUD is on the focus path whenever anything in it is focused - a wider net than the inventory alone, for screens that keep focus above it. Noting the same press twice is harmless: both write the same key, and whichever hotkey claims it clears it.",
+          "anchor": "UCLASS()\nclass UHUDWidget : UHercActivatableWidget\n{\n",
+          "replacement": "UCLASS()\nclass UHUDWidget : UHercActivatableWidget\n{\n    // WITCHSPIRE-MOD BEGIN (hotkeys through screens)\n    UFUNCTION(BlueprintOverride)\n    FEventReply OnPreviewKeyDown(FGeometry MyGeometry, FKeyEvent InKeyEvent)\n    {\n        QoLKeys::NoteKeyPressedInUi(InKeyEvent);\n        return FEventReply::Unhandled();\n    }\n    // WITCHSPIRE-MOD END\n\n"
         }
       ]
     },

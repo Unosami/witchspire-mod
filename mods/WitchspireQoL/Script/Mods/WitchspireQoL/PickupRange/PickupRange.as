@@ -47,13 +47,24 @@ namespace PickupRange
     const int MaxBonusMeters = 15;
 
     // How long a freshly dropped item keeps being offered to the players
-    // standing in its range, measured from the frame it appeared. One tick is
-    // very nearly always enough; the window exists because an item whose
-    // definition is still streaming in gets its interaction from an asset-loaded
-    // callback some frames later, and until then there is nothing to run. An
-    // item still uncollected at the end of it is left to vanilla, i.e. to the
-    // next time a player walks into it.
-    const float CollectWindowSeconds = 0.5f;
+    // standing in its range, measured from the frame its interaction became
+    // usable rather than from the frame it appeared - see
+    // UPickupRangeSubsystem::CollectPass. One tick is very nearly always enough
+    // once the interaction exists; the window is what covers an inventory that
+    // was briefly full and an item still settling under physics. An item still
+    // uncollected at the end of it is left to vanilla, i.e. to the next time a
+    // player walks into it.
+    const float CollectWindowSeconds = 2.0f;
+
+    // How long an item is given to acquire its UInteraction_AddToInventory at
+    // all. A pickup whose item definition is still streaming in gets its
+    // interaction from UItemSubsystem::OnAssetsLoaded an unbounded number of
+    // frames later, so the wait cannot be the collect window itself without the
+    // window being spent before there was ever anything to run - which is what
+    // the 0.5s single window used to do to a burst of loot. Ten seconds is long
+    // enough for any load and short enough that a pickup that is never going to
+    // be collectable stops being asked about.
+    const float InteractionWaitSeconds = 10.0f;
 
     // What one collect attempt came to, so the counters behind the diagnostic
     // checkbox can report per-item outcomes rather than per-tick ones. Plain
@@ -113,8 +124,22 @@ struct FTrackedPickup
     UPROPERTY()
     float VanillaHalfHeight = 0.0f;
 
-    // Negative means "never try", which is what a deliberate drop, a
-    // save-restored item and a switched-off feature all get.
+    // Whether this item is one the mod should offer to the players already
+    // standing in its range. False is "never try", which is what a deliberate
+    // drop, a save-restored item and a switched-off feature all get, and it is
+    // decided once at Register and never revisited - so an item passed over
+    // when it landed stays passed over.
+    UPROPERTY()
+    bool bWantsCollect = false;
+
+    // When to stop waiting for the pickup to acquire an interaction at all.
+    // Negative once the wait is over, one way or the other.
+    UPROPERTY()
+    float InteractionReadyByWorldTime = -1.0f;
+
+    // When to stop offering an item whose interaction *is* ready. Negative
+    // until the interaction turns up, which is what keeps a slow-loading item
+    // from spending its whole window before there was anything to run.
     UPROPERTY()
     float CollectUntilWorldTime = -1.0f;
 
@@ -163,6 +188,17 @@ class UPickupRangeSubsystem : UScriptWorldSubsystem
     private int DebugGaveUpNoPlayerInRange = 0;
     private int DebugGaveUpNoInteraction = 0;
     private int DebugGaveUpRefused = 0;
+    private int DebugAbortedPasses = 0;
+
+    // Where the next collect pass starts in Tracked. Advanced past each item
+    // *before* that item is attempted, so a pass that never returns resumes at
+    // the item after the one that killed it - see CollectPass.
+    private int CollectCursor = 0;
+
+    // Raised for the duration of a collect pass. Finding it still raised at the
+    // start of the next one means the previous pass did not return, which in
+    // this build means a script error inside the game's own code unwound it.
+    private bool bCollectPassInFlight = false;
 
     UFUNCTION(BlueprintOverride)
     void Tick(float DeltaTime)
@@ -207,11 +243,17 @@ class UPickupRangeSubsystem : UScriptWorldSubsystem
         Entry.Pickup = Pickup;
         Entry.VanillaRadius = Pickup.InteractableComponent.GetUnscaledCapsuleRadius();
         Entry.VanillaHalfHeight = Pickup.InteractableComponent.GetUnscaledCapsuleHalfHeight();
+        Entry.bWantsCollect = false;
+        Entry.InteractionReadyByWorldTime = -1.0f;
         Entry.CollectUntilWorldTime = -1.0f;
 
         if (ShouldCollectOnAppearing(bRestoredFromSave))
         {
-            Entry.CollectUntilWorldTime = Game::GetWorldTimeSeconds() + PickupRange::CollectWindowSeconds;
+            // Only the wait for an interaction starts here. The collect window
+            // itself starts when that interaction turns up, which for an item
+            // whose definition is still streaming in can be many frames later.
+            Entry.bWantsCollect = true;
+            Entry.InteractionReadyByWorldTime = Game::GetWorldTimeSeconds() + PickupRange::InteractionWaitSeconds;
             DebugAppeared += 1;
         }
 
@@ -294,9 +336,17 @@ class UPickupRangeSubsystem : UScriptWorldSubsystem
      * actor's own BeginPlay means destroying a half-spawned actor part way
      * through someone else's loop. Deferring to the next tick takes the whole
      * thing out of that call stack: by then every pickup in the burst exists,
-     * each has had Init() run, and each can be offered on its own terms. The
-     * attempts repeat until CollectWindowSeconds is up, which also covers a
-     * pickup whose item definition was still streaming in when it landed.
+     * each has had Init() run, and each can be offered on its own terms.
+     *
+     * Two things about a burst in particular, both learned from kills that drop
+     * five things and leave two of them lying there. The collect window does not
+     * start until the pickup actually has an interaction to run, because a
+     * pickup still waiting on UItemSubsystem::OnAssetsLoaded has nothing to
+     * offer and would otherwise spend the whole window waiting; and the pass
+     * resumes where the last one left off rather than restarting at the front,
+     * because an Angelscript error raised inside the game's own code unwinds
+     * every frame up to Tick, and a pass that always restarts at index 0 would
+     * keep rediscovering the same bad item and never reach the ones behind it.
      *
      * What each attempt runs is the two lines UInteractorComponent::OnBeginOverlap
      * runs on the server, and nothing more: the overlap bookkeeping those events
@@ -310,36 +360,108 @@ class UPickupRangeSubsystem : UScriptWorldSubsystem
      */
     private void CollectPass()
     {
+        // A pass that is still "in flight" when the next one starts did not
+        // return: an Angelscript error inside the game's own code - the
+        // inventory-changed listeners reachable from AddItemStack throw a null
+        // pointer access in this build - unwinds every frame between the error
+        // and Tick. Nothing script-side can catch that, so the only defences
+        // are to notice it and to make sure it costs one item rather than all
+        // of them.
+        if (bCollectPassInFlight)
+            DebugAbortedPasses += 1;
+
+        bCollectPassInFlight = true;
+
         const float Now = Game::GetWorldTimeSeconds();
+        const int Count = Tracked.Num();
 
-        for (int Index = 0; Index < Tracked.Num(); Index++)
+        if (Count <= 0)
         {
-            if (Tracked[Index].CollectUntilWorldTime < 0.0f)
-                continue;
+            CollectCursor = 0;
+            bCollectPassInFlight = false;
+            return;
+        }
 
-            if (Now > Tracked[Index].CollectUntilWorldTime)
+        // Pruning can have shortened the array since the last pass.
+        if (CollectCursor < 0 || CollectCursor >= Count)
+            CollectCursor = 0;
+
+        const int Start = CollectCursor;
+
+        for (int Step = 0; Step < Count; Step++)
+        {
+            // Hand-rolled wrap rather than a modulo: Step is below Count, so
+            // one subtraction always suffices, and this fork is fussy about
+            // integer arithmetic.
+            int Index = Start + Step;
+            if (Index >= Count)
+                Index -= Count;
+
+            // Advanced before the attempt rather than after it. If the attempt
+            // below never returns, the next tick starts at the item after this
+            // one, so one unlucky item cannot starve the rest of a burst -
+            // which is exactly the shape of "a kill drops five things and two
+            // of them are left on the ground".
+            CollectCursor = Index + 1;
+            if (CollectCursor >= Count)
+                CollectCursor = 0;
+
+            CollectOne(Index, Now);
+        }
+
+        bCollectPassInFlight = false;
+    }
+
+    // One entry's turn in the pass above: the window bookkeeping, then the
+    // attempt. Split out of the loop so the loop reads as what it is about -
+    // the order items are attempted in, and surviving one that goes wrong.
+    private void CollectOne(int Index, float Now)
+    {
+        if (!Tracked[Index].bWantsCollect)
+            return;
+
+        // Gone for some other reason - the pickup timeout, most likely, or
+        // collected by vanilla. Nothing to collect and nothing to count.
+        if (!IsValid(Tracked[Index].Pickup))
+        {
+            Tracked[Index].bWantsCollect = false;
+            return;
+        }
+
+        UInteractableComponent Capsule = Tracked[Index].Pickup.InteractableComponent;
+        const bool bInteractionReady = (Capsule != nullptr && Capsule.GetInteraction() != nullptr);
+
+        if (!bInteractionReady)
+        {
+            // Still mid-Init, or still waiting on UItemSubsystem to finish
+            // loading the item definition. There is nothing to run yet, and -
+            // the fix for loot bursts - no window is being spent either.
+            if (Now > Tracked[Index].InteractionReadyByWorldTime)
             {
-                Tracked[Index].CollectUntilWorldTime = -1.0f;
-                RecordGaveUp(Tracked[Index].LastOutcome);
-                continue;
+                Tracked[Index].bWantsCollect = false;
+                RecordGaveUp(PickupRange::OutcomeNoInteraction);
             }
+            return;
+        }
 
-            // Gone for some other reason - the pickup timeout, most likely.
-            // Nothing to collect and nothing to count.
-            if (!IsValid(Tracked[Index].Pickup))
-            {
-                Tracked[Index].CollectUntilWorldTime = -1.0f;
-                continue;
-            }
+        // First tick on which there is something to run: the window starts now.
+        if (Tracked[Index].CollectUntilWorldTime < 0.0f)
+            Tracked[Index].CollectUntilWorldTime = Now + PickupRange::CollectWindowSeconds;
 
-            const int Outcome = TryCollect(Tracked[Index].Pickup);
-            Tracked[Index].LastOutcome = Outcome;
+        if (Now > Tracked[Index].CollectUntilWorldTime)
+        {
+            Tracked[Index].bWantsCollect = false;
+            RecordGaveUp(Tracked[Index].LastOutcome);
+            return;
+        }
 
-            if (Outcome == PickupRange::OutcomeCollected)
-            {
-                Tracked[Index].CollectUntilWorldTime = -1.0f;
-                DebugCollected += 1;
-            }
+        const int Outcome = TryCollect(Tracked[Index].Pickup);
+        Tracked[Index].LastOutcome = Outcome;
+
+        if (Outcome == PickupRange::OutcomeCollected)
+        {
+            Tracked[Index].bWantsCollect = false;
+            DebugCollected += 1;
         }
     }
 
@@ -355,9 +477,8 @@ class UPickupRangeSubsystem : UScriptWorldSubsystem
         if (Capsule == nullptr)
             return PickupRange::OutcomeNoInteraction;
 
-        // Still mid-Init, or still waiting on UItemSubsystem to finish loading
-        // the item definition. Nothing to run yet.
-        if (Capsule.GetInteraction() == nullptr)
+        UInteraction Interaction = Capsule.GetInteraction();
+        if (Interaction == nullptr)
             return PickupRange::OutcomeNoInteraction;
 
         // Asked of the item's own capsule, so "in range" means the same thing
@@ -374,6 +495,14 @@ class UPickupRangeSubsystem : UScriptWorldSubsystem
             if (Interactor == nullptr)
                 continue;
 
+            // Asked here rather than left to the interaction, which checks the
+            // same thing but announces the answer: CanAddItemStack defaults to
+            // broadcasting OnAttemptedToAddItemToFullInventory, so letting the
+            // game decide would fire the "inventory full" warning once per item
+            // per tick for the whole window. See CanPlayerTakePickup.
+            if (!CanPlayerTakePickup(Player, Interaction))
+                continue;
+
             const FInteractionContext Context(Interactor, Capsule, EInteractionType::OnOverlap);
             Interactor.PerformInteraction(Capsule, Context);
 
@@ -383,10 +512,51 @@ class UPickupRangeSubsystem : UScriptWorldSubsystem
                 return PickupRange::OutcomeCollected;
         }
 
-        // In range, interaction ready, and PerformInteraction still said no -
-        // a full inventory, most likely. Worth another go while the window
-        // lasts, since the player may well make room.
+        // In range, interaction ready, and still not collected - a full
+        // inventory, most likely. Worth another go while the window lasts,
+        // since the player may well make room.
         return PickupRange::OutcomeRefused;
+    }
+
+    /**
+     * Whether this player could actually take what the pickup is offering.
+     *
+     * The interaction asks this itself - UInteraction_AddToInventory::
+     * OnInteractServer gates on CanAddItemStack / CanAddItemsByTag - but the
+     * bound signature is CanAddItemStack(ItemStack, bBroadcastResult = true),
+     * and the broadcast it defaults to is what drives the game's "inventory
+     * full" warning. The collect attempts repeat every tick for the length of
+     * the window, so going through the interaction with a full inventory means
+     * one warning per item per tick. Asking the same question with the
+     * broadcast off, first, keeps a full inventory quiet and still ends in
+     * exactly the outcome the interaction would have reached.
+     *
+     * Anything that is not an add-to-inventory interaction - the
+     * UInteraction_ConsumeEffects that consume-on-pickup items carry - is let
+     * through to be judged by the interaction itself, which is the only thing
+     * that knows what it needs.
+     */
+    private bool CanPlayerTakePickup(AActor Player, UInteraction Interaction) const
+    {
+        UInteraction_AddToInventory AddInteraction = Cast<UInteraction_AddToInventory>(Interaction);
+        if (AddInteraction == nullptr)
+            return true;
+
+        UInventoryComponent Inventory = UInventoryComponent::Get(Player);
+        if (Inventory == nullptr)
+            return false;
+
+        if (AddInteraction.ItemStack != nullptr)
+            return Inventory.CanAddItemStack(AddInteraction.ItemStack, false);
+
+        if (!AddInteraction.ItemTag.IsValid() || AddInteraction.Quantity <= 0)
+            return false;
+
+        const UItemDefinition ItemDefinition = UItemSubsystem::GetItemDefinition(AddInteraction.ItemTag);
+        if (ItemDefinition == nullptr)
+            return false;
+
+        return Inventory.CanAddItemsByDefinition(ItemDefinition, AddInteraction.Quantity, false);
     }
 
     private void RecordGaveUp(int Outcome)
@@ -488,5 +658,14 @@ class UPickupRangeSubsystem : UScriptWorldSubsystem
     FString GetDiagnosticGaveUp() const
     {
         return f"gave up: {DebugGaveUpNoPlayerInRange} no player, {DebugGaveUpNoInteraction} no interaction, {DebugGaveUpRefused} refused";
+    }
+
+    // Non-zero here means a collect pass was unwound by a script error raised
+    // inside the game's own code rather than anything this feature did - see
+    // CollectPass. Worth its own line because it is the one explanation that
+    // looks identical to "the mod didn't try" from the outside.
+    FString GetDiagnosticAborts() const
+    {
+        return f"collect passes cut short by a game-side script error: {DebugAbortedPasses}";
     }
 }

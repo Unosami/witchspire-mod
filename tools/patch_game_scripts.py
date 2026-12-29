@@ -115,14 +115,26 @@ def patch_file(script_root, rel_path, hunks):
         if pristine is not None:
             original = pristine
         elif backup.exists():
-            # Hooks from some other version of this mod. The backup is the only
-            # remaining way back, and it is trustworthy only if it still
-            # reproduces the file in front of us.
+            # Hooks from some other version of this mod - an upgrade, normally,
+            # since a version that edits a hook's text can no longer recognise
+            # the lines the previous one left behind. The backup is the way
+            # back, and what makes it trustworthy is that it carries no marker
+            # of its own: this installer only ever writes a backup from a file
+            # it has established is the game's own code.
+            #
+            # It does not have to *reproduce* the file in front of us, which is
+            # what this used to demand. That test could only ever pass while a
+            # mod's hooks never changed, so it turned every version bump that
+            # touched a hook into "verify your game files" - and it was never
+            # needed to catch the case it was aimed at. A game update replaces
+            # the file with marker-free source, which lands in the branch below
+            # instead; a file that still carries markers has by definition not
+            # been updated underneath us, so its backup is still current.
             backup_text, backup_newline = read(backup)
-            if apply_hunks(backup_text, hunks) != original:
+            if MARKER in backup_text:
                 return False, (
                     f"{rel_path} carries hooks this installer doesn't recognise and its "
-                    f"backup under {BACKUP_DIR_NAME}/ no longer matches it, so the game's "
+                    f"backup under {BACKUP_DIR_NAME}/ is itself patched, so the game's "
                     "own code can't be recovered from either. Verify the game files "
                     "through Steam, then install again."
                 )

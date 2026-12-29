@@ -277,12 +277,20 @@ function Invoke-PatchFile {
         if ($null -ne $pristine) {
             $source = @{ Text = $pristine; Newline = $source.Newline }
         } elseif ($haveBackup) {
-            # Hooks from some other version of this mod. The backup is the only
-            # way back, and is trustworthy only if it still reproduces the file.
+            # Hooks from some other version of this mod - an upgrade, normally,
+            # since a version that edits a hook's text can no longer recognise
+            # the lines the previous one left behind. The backup is the way
+            # back, and what makes it trustworthy is that it carries no marker
+            # of its own: this installer only ever writes a backup from a file
+            # it has established is the game's own code. It does not have to
+            # reproduce the file in front of us - that test could only pass
+            # while a mod's hooks never changed, and a game update, the case it
+            # was aimed at, leaves marker-free source that lands in the branch
+            # below instead.
             $fromBackup = Read-GameText -Path $backup
-            if ((Invoke-ApplyHunks -Text $fromBackup.Text -Hooks $Hooks) -ne $source.Text) {
+            if ($fromBackup.Text.Contains($Marker)) {
                 Write-Problem ("$Relative carries hooks this installer doesn't recognise and its backup " +
-                               "under $BackupDirName\ no longer matches it, so the game's own code can't be " +
+                               "under $BackupDirName\ is itself patched, so the game's own code can't be " +
                                "recovered from either. Verify the game files through Steam, then install again.")
                 return
             }

@@ -4,7 +4,7 @@ Two mods for **Witchspire**, built the same way and distributed separately:
 
 | Mod | What it does |
 | --- | --- |
-| [**Witchspire Quality of Life**](mods/WitchspireQoL/README.md) | Pickup range, hot deposit to nearby chests, auto-run, and crafting-quantity shortcuts. Settings menu on **F1**. |
+| [**Witchspire Quality of Life**](mods/WitchspireQoL/README.md) | Pickup range, equipment comparison on hover, hot deposit to nearby chests, auto-run, and crafting-quantity shortcuts. Settings menu on **F1**. |
 | [**Witchspire Passive Skill Effects**](mods/WitchspirePassiveSkills/README.md) | Gives all fifteen player skills a passive effect that grows with the skill's level, plus tooltips explaining what each one is giving you. Settings menu on **F2**. |
 
 They share no files and no names, hook disjoint sets of the game's own scripts,

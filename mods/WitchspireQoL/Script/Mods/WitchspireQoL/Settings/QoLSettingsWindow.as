@@ -27,6 +27,8 @@ class UQoLSettingsWindow : UImGuiDebugMenuWindow
 
         DrawKeybinds();
         DrawPickupRange();
+        DrawEquipCompare();
+        DrawStackSplit();
         DrawHotDeposit();
         DrawAutoRun();
         DrawCrafting();
@@ -172,9 +174,67 @@ class UQoLSettingsWindow : UImGuiDebugMenuWindow
             {
                 ImGui::TextDisabled(f"    {Subsystem.GetDiagnosticCounts()}");
                 ImGui::TextDisabled(f"    {Subsystem.GetDiagnosticGaveUp()}");
+                ImGui::TextDisabled(f"    {Subsystem.GetDiagnosticAborts()}");
             }
         }
 
+        ImGui::Spacing();
+    }
+
+    private void DrawEquipCompare()
+    {
+        if (!ImGui::CollapsingHeader("Equipment comparison", EImGuiTreeNodeFlags::DefaultOpen))
+            return;
+
+        bool bEnabled = QoLSettings::EquipCompareEnabled.GetBool();
+        if (ImGui::Checkbox("Compare hovered equipment with what you have on", bEnabled))
+            QoLSettings::EquipCompareEnabled.SetBool(bEnabled);
+
+        ImGui::TextDisabled("    Works anywhere an item tooltip appears - bag, chest or hotbar.");
+
+        bool bSideBySide = QoLSettings::EquipCompareSideBySide.GetBool();
+        if (ImGui::Checkbox("Show it as a second box beside the tooltip", bSideBySide))
+            QoLSettings::EquipCompareSideBySide.SetBool(bSideBySide);
+
+        if (bSideBySide)
+        {
+            ImGui::TextDisabled("    The equipped item's whole tooltip, next to the hovered one. The only");
+            ImGui::TextDisabled("    view that says anything useful about robes and hats, whose rarity");
+            ImGui::TextDisabled("    effects are the only thing that differs between two of the same kind.");
+        }
+        else
+        {
+            ImGui::TextDisabled("    Damage, item level and rarity differences appended to the hovered");
+            ImGui::TextDisabled("    item's own tooltip, plus what the equipped one is giving you.");
+            ImGui::TextDisabled("    Shorter, but it has little to say about armour.");
+        }
+
+        bool bEquipCompareDebug = QoLSettings::EquipCompareDebug.GetBool();
+        if (ImGui::Checkbox("Log each hover to Hercules.log (diagnostic)##equipcompare", bEquipCompareDebug))
+            QoLSettings::EquipCompareDebug.SetBool(bEquipCompareDebug);
+
+        // Live rather than only on the last hover, because the interesting
+        // states - waiting for the tooltip, placed off the edge - only exist
+        // while something is actually hovered.
+        UEquipCompareSubsystem EquipCompareSubsystem = UEquipCompareSubsystem::Get();
+        if (EquipCompareSubsystem != nullptr)
+            ImGui::TextDisabled(f"Last hover: {EquipCompareSubsystem.GetDiagnostic()}");
+
+        ImGui::Spacing();
+    }
+
+    private void DrawStackSplit()
+    {
+        if (!ImGui::CollapsingHeader("Split stacks", EImGuiTreeNodeFlags::DefaultOpen))
+            return;
+
+        bool bEnabled = QoLSettings::StackSplitEnabled.GetBool();
+        if (ImGui::Checkbox("Ctrl+click an item to pick up half the stack", bEnabled))
+            QoLSettings::StackSplitEnabled.SetBool(bEnabled);
+
+        ImGui::TextDisabled("    The same half the right-click menu's Split gives you, two clicks");
+        ImGui::TextDisabled("    sooner. Works in your bag, chests and workstation panels. Shift and");
+        ImGui::TextDisabled("    Ctrl+Shift keep their own meanings.");
         ImGui::Spacing();
     }
 
@@ -210,6 +270,21 @@ class UQoLSettingsWindow : UImGuiDebugMenuWindow
         const FString LastResult = QoLSettings::HotDepositLastResult.GetString();
         if (!LastResult.IsEmpty())
             ImGui::TextDisabled(f"Last press: {LastResult}");
+
+        if (bHotDepositDebug)
+        {
+            UHotDepositSubsystem HotDepositSubsystem = UHotDepositSubsystem::Get();
+            if (HotDepositSubsystem != nullptr)
+                ImGui::TextDisabled(f"    {HotDepositSubsystem.GetDiagnosticKeys()}");
+
+            // Live, and the thing to read with your bag open: the hotkeys only
+            // hold off for a layered screen, so if nothing is listed here and
+            // the key count above is still zero, the press is not reaching
+            // script in the first place.
+            const FString Blocking = QoLKeys::IsBlockingLayerOpen() ? "yes" : "no";
+            const FString Bag = QoLKeys::IsGameMenuOpen() ? "yes" : "no";
+            ImGui::TextDisabled(f"    a layered screen is open: {Blocking}, any screen at all: {Bag}");
+        }
 
         ImGui::Spacing();
     }

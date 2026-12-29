@@ -26,6 +26,12 @@
  *   - A chest holding an item the game can't resolve to a definition is skipped
  *     whole and counted, rather than risking a null dereference inside the
  *     game's own transfer code - see ReadChestItemTypes.
+ *   - A press is not instant. It offers one chest per tick, so a base with a
+ *     dozen chests takes a dozen frames and reports once at the end. That is
+ *     deliberate: a tick boundary is the only thing in this language that
+ *     contains a script error raised inside the game's own code, and without it
+ *     one bad chest takes every chest after it down with it. See
+ *     StepPendingDeposit.
  */
 namespace HotDeposit
 {
@@ -38,6 +44,25 @@ namespace HotDeposit
 
 class UHotDepositSubsystem : UScriptWorldSubsystem
 {
+    // The chests this press still has to offer the inventory to, and where in
+    // that list it has got to. A press works through them one chest per tick
+    // rather than all at once - see StepPendingDeposit.
+    UPROPERTY()
+    private TArray<AChestActor> PendingChests;
+    private int PendingChestIndex = 0;
+    private bool bDepositInFlight = false;
+
+    // Raised while one chest's transfers are running. Finding it still raised
+    // on the next tick means that chest's step did not return, which in this
+    // build means an Angelscript error inside the game's own transfer code
+    // unwound it.
+    private bool bChestStepInFlight = false;
+    private int PendingChestsFailed = 0;
+
+    // See GetDiagnosticKeys.
+    private int DebugPressesSeen = 0;
+    private int DebugPressesHeldOff = 0;
+
     // How much the deposit moved is counted a frame after the transfers, not
     // during them - see FinishPendingDeposit for why.
     private bool bDepositPending = false;
@@ -62,9 +87,28 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
     private TArray<FGameplayTag> PendingHotbarTags;
     private TArray<FGameplayTag> PendingHotbarMatches;
 
+    // The player's inventory slot range this press is offering, worked out once
+    // at the press and kept because the press now spans several ticks.
+    private int PendingFirstSlot = 0;
+    private int PendingLastSlot = 0;
+
     UFUNCTION(BlueprintOverride)
     void Tick(float DeltaTime)
     {
+        // A press in progress gets the tick to itself: one chest per tick until
+        // the list is done, then the count a tick later. A press that is still
+        // working can't start another one, so a held-down key can't interleave
+        // two.
+        if (bDepositInFlight)
+        {
+            StepPendingDeposit();
+
+            // The press that arrives during these frames is not lost. It is
+            // parked against this feature's own slot and claimed the moment the
+            // current press finishes - see QoLKeys::ConsumeScreenPress.
+            return;
+        }
+
         // Before handling a new press, so a held-down key can't lose a count.
         if (bDepositPending)
             FinishPendingDeposit();
@@ -73,29 +117,65 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             return;
 
         APlayerController PC = Game::GetLocalPlayerController();
-        if (PC == nullptr || !QoLKeys::GameplayHotkeysAllowed())
+        if (PC == nullptr)
             return;
 
+        // The key is read before the gate rather than after it, so the two can
+        // be told apart. "I pressed it and nothing happened" has exactly two
+        // causes - the press never reached script, or it reached script and was
+        // held off - and they are indistinguishable from the outside. Counting
+        // them separately means one press answers it.
         if (!QoLKeys::WasPressed(PC, QoLKeys::ActionHotDeposit))
             return;
+
+        DebugPressesSeen++;
+
+        if (!QoLKeys::GameplayHotkeysAllowed())
+        {
+            DebugPressesHeldOff++;
+            LogLine("Hot deposit: press ignored, a screen that takes typing is open");
+            return;
+        }
 
         StartDeposit();
     }
 
+    // Read by the settings menu. The counters are the whole diagnostic: a
+    // press that never arrives leaves both at zero, which means the game is
+    // not routing the key to script at all while that screen is up - nothing
+    // this mod decides.
+    FString GetDiagnosticKeys() const
+    {
+        return f"deposit key seen {DebugPressesSeen} time(s), held off {DebugPressesHeldOff} time(s)";
+    }
+
     private void StartDeposit()
     {
+        // Every way out of this function says so. A press that reaches here and
+        // then vanishes without a word is indistinguishable from one that never
+        // arrived, and telling those two apart is what the last three rounds of
+        // this bug came down to.
         APlayerCharacter Player = Game::GetLocalPlayer();
         if (Player == nullptr)
+        {
+            LogLine("Hot deposit: pressed, but there is no local player right now");
             return;
+        }
 
         UInventoryComponent PlayerInventory = Player.InventoryComp;
         if (PlayerInventory == nullptr)
+        {
+            LogLine("Hot deposit: pressed, but the player has no inventory component");
             return;
+        }
 
         const int FirstSlot = QoLSettings::HotDepositIncludeHotbar.GetBool() ? 0 : Player.HotbarComp.GetSlotCount();
         const int LastSlot = PlayerInventory.GetCapacity() - 1;
         if (FirstSlot > LastSlot)
+        {
+            LogLine(f"Hot deposit: pressed, but there are no non-hotbar slots to offer (slots {FirstSlot} to {LastSlot})");
             return;
+        }
 
         TArray<AChestActor> Chests;
         FindChestsInRange(Player, Chests);
@@ -117,10 +197,69 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         if (FirstSlot > 0)
             ReadItemTypesInSlots(PlayerInventory, 0, FirstSlot - 1, PendingHotbarTags);
 
-        for (AChestActor Chest : Chests)
-            StoreSimilarInto(PlayerInventory, Chest.GetInventory(), FirstSlot, LastSlot);
+        // The chest list is handed to StepPendingDeposit rather than walked
+        // here. One press used to run every chest's transfers inside this one
+        // call and only then set bDepositPending, so an Angelscript error part
+        // way down the list - which the game's own transfer code can raise,
+        // from a chest holding an item whose definition won't resolve - took the
+        // remaining chests *and* the reporting with it. The press looked like
+        // it had done nothing while the chests ahead of the bad one had in fact
+        // been filled, which is exactly "it only deposited some of it". Working
+        // through the list across ticks costs one frame per chest, which is
+        // imperceptible, and costs at most one chest when something does go
+        // wrong.
+        PendingChests = Chests;
+        PendingChestIndex = 0;
+        PendingChestsFailed = 0;
+        bChestStepInFlight = false;
+        bDepositInFlight = true;
+        PendingFirstSlot = FirstSlot;
+        PendingLastSlot = LastSlot;
+    }
 
-        bDepositPending = true;
+    /**
+     * One chest's worth of a press that is in progress, or the hand-off to the
+     * count once the list is done.
+     *
+     * The index is advanced before the transfers rather than after them, for
+     * the same reason the pickup collector advances its cursor early: a script
+     * error raised inside the game's own code unwinds every frame up to Tick,
+     * so a step that never returns must not leave the press pointing at the
+     * chest that killed it, or the press would stall there forever.
+     */
+    private void StepPendingDeposit()
+    {
+        if (bChestStepInFlight)
+        {
+            // The previous tick's chest never finished. It is already stepped
+            // over; all that is left is to say so.
+            PendingChestsFailed++;
+            bChestStepInFlight = false;
+        }
+
+        APlayerCharacter Player = Game::GetLocalPlayer();
+        UInventoryComponent PlayerInventory = (Player != nullptr ? Player.InventoryComp : nullptr);
+
+        // The player died, changed level, or otherwise stopped being someone to
+        // deposit from. Report what moved and stop.
+        if (PlayerInventory == nullptr || PendingChestIndex >= PendingChests.Num())
+        {
+            PendingChests.Empty();
+            PendingChestIndex = 0;
+            bDepositInFlight = false;
+            bDepositPending = true;
+            return;
+        }
+
+        AChestActor Chest = PendingChests[PendingChestIndex];
+        PendingChestIndex++;
+
+        if (!IsValid(Chest))
+            return;
+
+        bChestStepInFlight = true;
+        StoreSimilarInto(PlayerInventory, Chest.GetInventory(), PendingFirstSlot, PendingLastSlot);
+        bChestStepInFlight = false;
     }
 
     /**
@@ -136,6 +275,7 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
     private void FinishPendingDeposit()
     {
         bDepositPending = false;
+        bChestStepInFlight = false;
 
         APlayerCharacter Player = Game::GetLocalPlayer();
         if (Player == nullptr || Player.InventoryComp == nullptr)
@@ -168,6 +308,14 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
 
         if (ChestsSkipped > 0)
             Summary += f" ({ChestsSkipped} chest(s) skipped - unreadable contents)";
+
+        // Told apart from a skip, because the cause is different and so is the
+        // fix: a skip is this mod declining to touch a chest, a failure is the
+        // game's own transfer code having raised a script error part way
+        // through one. See StepPendingDeposit.
+        const int ChestsFailed = PendingChestsFailed;
+        if (ChestsFailed > 0)
+            Summary += f" ({ChestsFailed} chest(s) cut short by a game-side script error)";
 
         LogLine(f"Hot deposit: {Summary} (inventory {PendingItemsBefore} -> {ItemsAfter})");
         QoLSettings::HotDepositLastResult.SetString(Summary);
@@ -302,6 +450,23 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             const int SizeBefore = Stack.GetStackSize();
             const int RoomFor = ChestInventory.GetAvailableItemCapacity(Stack.GetItemDefinition());
 
+            // Asked before the transfer rather than left to it. The transfer
+            // ends in CanAddItemStack(Stack), whose bound signature is
+            // CanAddItemStack(ItemStack, bBroadcastResult = true) - so a chest
+            // with no room announces the fact, and one press against a full base
+            // fires the game's "inventory full" warning once per matching stack
+            // per chest. Nothing else is skipped by this: a chest with room for
+            // part of a stack still gets offered it, and takes the part.
+            if (RoomFor <= 0)
+            {
+                if (QoLSettings::HotDepositDebug.GetBool())
+                {
+                    const FName FullItemName = Stack.GetItemTag().GetTagName();
+                    LogLine(f"    {FullItemName}: chest has no room, not offered");
+                }
+                continue;
+            }
+
             // The game's own "put this stack in that inventory" path (the
             // SmartTransferItemStack mixin in Gameplay/Inventory): it tops up
             // matching stacks first and only then claims a free slot, so a full
@@ -346,11 +511,15 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
                 PendingHotbarMatches.Add(HotbarTag);
         }
 
-        if (QoLSettings::HotDepositDebug.GetBool())
+        // Answers "why didn't that chest take anything" - almost always either
+        // the chest holds no types the player has, the player's copies are in
+        // the hotbar and the hotbar is being skipped, or the chest is full.
+        // Logged without the diagnostic setting on whenever a chest wanted
+        // something and took none of it, because that is the state someone
+        // reports as "it only deposited some of it" and a press's own summary
+        // cannot say which chest fell short.
+        if (QoLSettings::HotDepositDebug.GetBool() || (Matched > 0 && Stored <= 0))
         {
-            // Answers "why didn't that chest take anything" - almost always
-            // either the chest holds no types the player has, or the player's
-            // copies are in the hotbar and the hotbar is being skipped.
             const int TypeCount = ChestItemTypes.Num();
             const int StackCount = Stacks.Num();
             const int FreeSlots = ChestInventory.GetEmptySlotCount();
