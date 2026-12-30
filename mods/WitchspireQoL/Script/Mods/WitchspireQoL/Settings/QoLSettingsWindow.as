@@ -152,12 +152,12 @@ class UQoLSettingsWindow : UImGuiDebugMenuWindow
         ImGui::TextDisabled("    after you leave the range and walk back in. Items you drop from your");
         ImGui::TextDisabled("    inventory are left where they fall either way.");
 
-        // What the number means in the world, since the slider is a bonus
-        // rather than a total - see Script/Mods/WitchspireQoL/PickupRange for
-        // where 2.5 comes from. Items on the ground resize the moment the
-        // slider moves.
+        // Vanilla's own reach is about 2.5m; the slider is on top of that.
         const float TotalMeters = 2.5f + float(BonusMeters);
         ImGui::TextDisabled(f"Items are picked up from about {TotalMeters:.1f}m away. 0 is vanilla.");
+        ImGui::TextDisabled("These settings are yours alone: in co-op everyone uses their own.");
+        if (!System::IsServer())
+            ImGui::TextDisabled("You are a guest here - the host needs version 2.4 or later for the extra range.");
 
         bool bShowCounters = QoLSettings::PickupRangeDebug.GetBool();
         if (ImGui::Checkbox("Show pickup counters (diagnostic)", bShowCounters))
@@ -173,7 +173,6 @@ class UQoLSettingsWindow : UImGuiDebugMenuWindow
             else
             {
                 ImGui::TextDisabled(f"    {Subsystem.GetDiagnosticCounts()}");
-                ImGui::TextDisabled(f"    {Subsystem.GetDiagnosticGaveUp()}");
                 ImGui::TextDisabled(f"    {Subsystem.GetDiagnosticAborts()}");
             }
         }
@@ -191,6 +190,7 @@ class UQoLSettingsWindow : UImGuiDebugMenuWindow
             QoLSettings::EquipCompareEnabled.SetBool(bEnabled);
 
         ImGui::TextDisabled("    Works anywhere an item tooltip appears - bag, chest or hotbar.");
+        ImGui::TextDisabled("    Spell gems and sigils are compared with the spells in your weapons.");
 
         bool bSideBySide = QoLSettings::EquipCompareSideBySide.GetBool();
         if (ImGui::Checkbox("Show it as a second box beside the tooltip", bSideBySide))

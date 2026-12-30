@@ -275,15 +275,12 @@ namespace QoLKeys
      * True while one of the game's stacked menu layers is up - the pause menu,
      * the character and inventory screens, a modal over either.
      *
-     * Split out of GameplayHotkeysAllowed because the pickup-range feature asks
-     * a stricter question than the hotkeys do: an item that appears while any
-     * screen is open is one the player put there, and should be left alone -
-     * and the inventory is the screen that matters most, since dragging a stack
-     * out of it is the commonest deliberate drop there is. The hotkeys, which
-     * only need to dodge the screens you might be typing into, do not include
-     * it. See UPickupRangeSubsystem::ShouldCollectOnAppearing.
+     * Split out of GameplayHotkeysAllowed, which is weaker on purpose: the
+     * hotkeys only need to dodge screens you might be typing into, so they
+     * don't count the inventory. Pickup range does, because that is where
+     * deliberate drops come from - see UPickupRangeSubsystem::Decide.
      *
-     * Reads the local HUD, so on a listen server this answers for the host.
+     * Reads the local HUD, so it only ever answers for this machine's player.
      */
     bool IsGameMenuOpen()
     {
@@ -299,11 +296,6 @@ namespace QoLKeys
         // Widget_PlayerInventory.IsActivated(), and UChestInventoryWidget's
         // back action reads the same thing. Opening a chest activates this
         // widget too, since the chest panel is a child of it.
-        //
-        // This is the check that was missing: without it the pickup-range
-        // feature's "leave alone anything that appears while a screen is open"
-        // rule never fired for the one screen it is actually about, so an item
-        // dragged out of the inventory was hoovered straight back up.
         if (HUD.Widget_PlayerInventory != nullptr && HUD.Widget_PlayerInventory.IsActivated())
             return true;
 

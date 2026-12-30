@@ -15,11 +15,13 @@
  * so this file only needs to exist under the Angelscript root for the mod to be
  * "installed" - no registration and no edits to the game's own scripts.
  *
- * Four things worth knowing about the result:
+ * Five things worth knowing about the result:
  *   - The hotbar is left alone unless the settings menu says otherwise. The
  *     chest UI's own "Store All" skips it too whenever there is anything else to
  *     store, and a key pressed out in the world has more reason to: nothing is
  *     on screen to show what just left your quickslots.
+ *   - As a guest in someone else's game, the host does the moving. The press
+ *     waits for it before saying what happened - see StepAwaitHost.
  *   - In multiplayer a chest the client has never opened may not have its
  *     contents replicated yet, in which case it reads as empty and is skipped.
  *     Nothing is lost; the chest just doesn't take anything that press.
@@ -40,10 +42,46 @@ namespace HotDeposit
     // base is bigger than the 60 m this used to stop at. Setting the console
     // variable directly isn't clamped at all, for anyone with a reason to.
     const int MaxRangeMeters = 200;
+
+    // How long a guest waits for the host to act on a deposit: until everything
+    // asked for has moved, or nothing more has for a second, or five seconds
+    // with no answer at all. The tick count is there for lag spikes, where one
+    // frame can swallow the whole five seconds before any answer is read.
+    const float HostSettleSeconds = 0.15f;
+    const float HostQuietSeconds = 1.0f;
+    const float HostTimeoutSeconds = 5.0f;
+    const int HostMinTicks = 30;
+
+    // A stack too big for one chest needs asking about again once the host has
+    // said how much is left.
+    const int MaxPasses = 3;
 }
+
+// One of the player's stacks that has been offered to a chest, and how big it
+// was at the time. See UHotDepositSubsystem::StepAwaitHost.
+USTRUCT()
+struct FDepositRequest
+{
+    UPROPERTY()
+    UItemStack Stack = nullptr;
+
+    UPROPERTY()
+    int SizeBefore = 0;
+};
 
 class UHotDepositSubsystem : UScriptWorldSubsystem
 {
+    // Only used by a guest in someone else's game: what this pass has asked the
+    // host to move, and how the wait for it to happen is going.
+    UPROPERTY()
+    private TArray<FDepositRequest> Requests;
+    private bool bAwaitingHost = false;
+    private int PendingPass = 0;
+    private int AwaitTicks = 0;
+    private int AwaitChanged = 0;
+    private float AwaitStartedAt = 0.0f;
+    private float AwaitChangedAt = 0.0f;
+
     // The chests this press still has to offer the inventory to, and where in
     // that list it has got to. A press works through them one chest per tick
     // rather than all at once - see StepPendingDeposit.
@@ -79,6 +117,11 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
     private int PendingStacksMatched = 0;
     private int PendingChestsSkipped = 0;
 
+    // Of the matches, how many found the chest full, and how many were actually
+    // handed over. Only the first is a reason to say there was no room.
+    private int PendingStacksNoRoom = 0;
+    private int PendingStacksSent = 0;
+
     // The item types sitting in the hotbar while the hotbar is being skipped,
     // and which of them a chest in range would have taken. "Nothing matched" and
     // "it all matched, but it is in your quickslots" look identical from the
@@ -101,7 +144,10 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         // two.
         if (bDepositInFlight)
         {
-            StepPendingDeposit();
+            if (bAwaitingHost)
+                StepAwaitHost();
+            else
+                StepPendingDeposit();
 
             // The press that arrives during these frames is not lost. It is
             // parked against this feature's own slot and claimed the moment the
@@ -204,7 +250,13 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         PendingStacksOffered = 0;
         PendingStacksMatched = 0;
         PendingChestsSkipped = 0;
+        PendingStacksNoRoom = 0;
+        PendingStacksSent = 0;
         PendingHotbarMatches.Empty();
+
+        Requests.Empty();
+        bAwaitingHost = false;
+        PendingPass = 0;
 
         // Only when there is a hotbar being held back; including it leaves
         // nothing for this to explain.
@@ -257,12 +309,25 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
 
         // The player died, changed level, or otherwise stopped being someone to
         // deposit from. Report what moved and stop.
-        if (PlayerInventory == nullptr || PendingChestIndex >= PendingChests.Num())
+        if (PlayerInventory == nullptr)
         {
-            PendingChests.Empty();
-            PendingChestIndex = 0;
-            bDepositInFlight = false;
-            bDepositPending = true;
+            EndDeposit();
+            return;
+        }
+
+        if (PendingChestIndex >= PendingChests.Num())
+        {
+            if (Requests.IsEmpty())
+            {
+                EndDeposit();
+                return;
+            }
+
+            bAwaitingHost = true;
+            AwaitTicks = 0;
+            AwaitChanged = 0;
+            AwaitStartedAt = Game::GetWorldTimeSeconds();
+            AwaitChangedAt = AwaitStartedAt;
             return;
         }
 
@@ -275,6 +340,106 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         bChestStepInFlight = true;
         StoreSimilarInto(PlayerInventory, Chest.GetInventory(), PendingFirstSlot, PendingLastSlot);
         bChestStepInFlight = false;
+    }
+
+    private void EndDeposit()
+    {
+        PendingChests.Empty();
+        PendingChestIndex = 0;
+        Requests.Empty();
+        bAwaitingHost = false;
+        bDepositInFlight = false;
+        bDepositPending = true;
+    }
+
+    /**
+     * A guest's half of a deposit: waiting for the host to do it.
+     *
+     * In someone else's game a transfer is a request. The stack here doesn't
+     * change until the host has acted and said so, so reading it back straight
+     * after asking - which is right when you are the host - always found that
+     * nothing had moved, and the press announced that the chests had no room
+     * while the items were on their way into them.
+     */
+    private void StepAwaitHost()
+    {
+        AwaitTicks++;
+
+        APlayerCharacter Player = Game::GetLocalPlayer();
+        UInventoryComponent PlayerInventory = (Player != nullptr ? Player.InventoryComp : nullptr);
+        if (PlayerInventory == nullptr)
+        {
+            EndDeposit();
+            return;
+        }
+
+        const TArray<UItemStack> Current = PlayerInventory.GetAllItemStacks();
+        const float Now = Game::GetWorldTimeSeconds();
+
+        int Changed = 0;
+        for (const FDepositRequest& Request : Requests)
+        {
+            if (GetAmountMoved(Request, Current) > 0)
+                Changed++;
+        }
+
+        if (Changed != AwaitChanged)
+        {
+            AwaitChanged = Changed;
+            AwaitChangedAt = Now;
+        }
+
+        const float Quiet = Now - AwaitChangedAt;
+        const bool bAllMoved = Changed >= Requests.Num() && Quiet >= HotDeposit::HostSettleSeconds;
+        const bool bWentQuiet = Changed > 0 && Quiet >= HotDeposit::HostQuietSeconds && AwaitTicks >= HotDeposit::HostMinTicks;
+        const bool bTimedOut = Now - AwaitStartedAt >= HotDeposit::HostTimeoutSeconds && AwaitTicks >= HotDeposit::HostMinTicks;
+        if (!bAllMoved && !bWentQuiet && !bTimedOut)
+            return;
+
+        bool bLeftovers = false;
+        for (const FDepositRequest& Request : Requests)
+        {
+            const int Moved = GetAmountMoved(Request, Current);
+            PendingItemsStored += Moved;
+
+            if (Moved >= Request.SizeBefore)
+                PendingStacksStored++;
+            else
+                bLeftovers = true;
+        }
+
+        Requests.Empty();
+        bAwaitingHost = false;
+        PendingPass++;
+
+        // Only worth another round if this one got somewhere.
+        if (bLeftovers && Changed > 0 && PendingPass < HotDeposit::MaxPasses)
+        {
+            PendingChestIndex = 0;
+            return;
+        }
+
+        EndDeposit();
+    }
+
+    // A stack that is no longer in the inventory went whole.
+    private int GetAmountMoved(const FDepositRequest& Request, const TArray<UItemStack>& Current) const
+    {
+        if (!IsValid(Request.Stack) || !Current.Contains(Request.Stack))
+            return Request.SizeBefore;
+
+        return Math::Max(Request.SizeBefore - Request.Stack.GetStackSize(), 0);
+    }
+
+    private bool IsAlreadyRequested(UItemStack Stack) const
+    {
+        for (const FDepositRequest& Request : Requests)
+        {
+            if (Request.Stack == Stack)
+                return true;
+        }
+
+        return false;
     }
 
     /**
@@ -305,7 +470,8 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         // into, did any of it want what I'm carrying, did it fit.
         const int ChestsInRange = PendingChestsInRange;
         const int ChestsSkipped = PendingChestsSkipped;
-        const bool bBlocked = (ItemsStored <= 0 && PendingStacksMatched > 0);
+        const bool bUnanswered = (ItemsStored <= 0 && PendingStacksSent > 0);
+        const bool bBlocked = (ItemsStored <= 0 && !bUnanswered && PendingStacksNoRoom > 0);
 
         const int HotbarMatches = PendingHotbarMatches.Num();
 
@@ -314,6 +480,8 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             Summary = "no chests in range";
         else if (ItemsStored > 0)
             Summary = f"stored {ItemsStored} item(s) in {StacksStored} stack(s) across {ChestsInRange} chest(s) in range";
+        else if (bUnanswered)
+            Summary = f"offered {PendingStacksSent} stack(s) to the {ChestsInRange} chest(s) in range, but none have moved";
         else if (bBlocked)
             Summary = f"the {ChestsInRange} chest(s) in range want what you are carrying but have no room for it";
         else if (HotbarMatches > 0)
@@ -342,7 +510,7 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         if (ItemsStored <= 0 && ChestsInRange > 0)
         {
             const FString HotbarNote = QoLSettings::HotDepositIncludeHotbar.GetBool() ? "included" : "skipped";
-            LogLine(f"  offered {PendingStacksOffered} stack(s) from the inventory (hotbar {HotbarNote}), {PendingStacksMatched} chest-stack match(es), {HotbarMatches} hotbar type(s) a chest would take");
+            LogLine(f"  offered {PendingStacksOffered} stack(s) from the inventory (hotbar {HotbarNote}), {PendingStacksMatched} chest-stack match(es), {PendingStacksNoRoom} with no room, {PendingStacksSent} sent, {HotbarMatches} hotbar type(s) a chest would take");
         }
 
         if (!QoLSettings::HotDepositNotify.GetBool())
@@ -357,6 +525,8 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         // reason and is owed the reason it did nothing.
         if (ItemsStored > 0)
             ShowBanner(ItemsStored, StacksStored);
+        else if (bUnanswered)
+            ShowMessageIfPossible(System::IsServer() ? "Nearby chests would not take it" : "The host has not confirmed the deposit");
         else if (bBlocked)
             ShowMessageIfPossible("Nearby chests have no room for it");
         else if (HotbarMatches > 0)
@@ -440,6 +610,8 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
 
         int Matched = 0;
         int Stored = 0;
+        int Sent = 0;
+        const bool bHost = System::IsServer();
 
         // Snapshotting the slots matters: each transfer rewrites the inventory
         // this list came from.
@@ -462,6 +634,11 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
 
             Matched++;
 
+            // Already promised to a nearer chest, and the host hasn't answered
+            // yet. Asking again would only move it on from there to here.
+            if (!bHost && IsAlreadyRequested(Stack))
+                continue;
+
             const int SizeBefore = Stack.GetStackSize();
             const int RoomFor = ChestInventory.GetAvailableItemCapacity(Stack.GetItemDefinition());
 
@@ -474,6 +651,7 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             // part of a stack still gets offered it, and takes the part.
             if (RoomFor <= 0)
             {
+                PendingStacksNoRoom++;
                 if (QoLSettings::HotDepositDebug.GetBool())
                 {
                     const FName FullItemName = Stack.GetItemTag().GetTagName();
@@ -486,6 +664,22 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
             // SmartTransferItemStack mixin in Gameplay/Inventory): it tops up
             // matching stacks first and only then claims a free slot, so a full
             // chest still absorbs whatever fits into what it already holds.
+            Sent++;
+            PendingStacksSent++;
+
+            if (!bHost)
+            {
+                // Written down before asking, and counted once the host has
+                // done it - see StepAwaitHost.
+                FDepositRequest Request;
+                Request.Stack = Stack;
+                Request.SizeBefore = SizeBefore;
+                Requests.Add(Request);
+
+                ChestInventory.SmartTransferItemStack(Stack);
+                continue;
+            }
+
             ChestInventory.SmartTransferItemStack(Stack);
 
             // Either the whole stack was relocated into the chest - in which
@@ -533,12 +727,12 @@ class UHotDepositSubsystem : UScriptWorldSubsystem
         // something and took none of it, because that is the state someone
         // reports as "it only deposited some of it" and a press's own summary
         // cannot say which chest fell short.
-        if (QoLSettings::HotDepositDebug.GetBool() || (Matched > 0 && Stored <= 0))
+        if (QoLSettings::HotDepositDebug.GetBool() || (Matched > 0 && Stored <= 0 && bHost))
         {
             const int TypeCount = ChestItemTypes.Num();
             const int StackCount = Stacks.Num();
             const int FreeSlots = ChestInventory.GetEmptySlotCount();
-            LogLine(f"  {DescribeInventoryOwner(ChestInventory)}: holds {TypeCount} type(s), {FreeSlots} free slot(s), player offered {StackCount} stack(s), {Matched} matched, {Stored} stored");
+            LogLine(f"  {DescribeInventoryOwner(ChestInventory)}: holds {TypeCount} type(s), {FreeSlots} free slot(s), player offered {StackCount} stack(s), {Matched} matched, {Sent} sent, {Stored} stored so far");
         }
     }
 

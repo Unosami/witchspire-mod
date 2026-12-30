@@ -23,7 +23,7 @@
     "id": "WitchspireQoL",
     "name": "Witchspire Quality of Life",
     "menuKey": "F1",
-    "version": "2.3"
+    "version": "2.4"
   },
   "testedAgainst": {
     "steamAppId": "2679100",
@@ -32,24 +32,30 @@
   },
   "features": {
     "PickupRange": {
-      "description": "Pickup range: how far loose items are collected from, and collecting an item that appeared already in range.",
+      "description": "Pickup range: how far loose items are collected from, per player.",
       "hooks": [
         {
           "file": "Gameplay/Items/ItemPickup.as",
-          "note": "Hands each loose item to UPickupRangeSubsystem as it appears, which sizes its interactable capsule and queues the collect attempt described in UPickupRangeSubsystem::CollectPass. Pickups are spawned from C++ (UItemStack::SpawnPickup), so there is no script-side spawn event to bind to, and a hook here beats sweeping the world on a timer for them.",
+          "note": "Tells UPickupRangeSubsystem about each loose item as it appears. Pickups are spawned from C++ (UItemStack::SpawnPickup), so there is no script-side spawn event to bind to, and a hook here beats sweeping the world for them.",
           "anchor": "    UFUNCTION(BlueprintOverride)\n    void BeginPlay()\n    {\n",
           "replacement": "    UFUNCTION(BlueprintOverride)\n    void BeginPlay()\n    {\n        // WITCHSPIRE-MOD BEGIN (pickup range)\n        PickupRange::OnPickupBeginPlay(this);\n        // WITCHSPIRE-MOD END\n\n"
         },
         {
           "file": "Gameplay/Items/ItemPickup.as",
-          "note": "Marks a pickup as one the world save is putting back rather than one that has just been dropped, so reloading a world doesn't hoover up everything left lying around. ActorLoaded runs before BeginPlay, so the mark is always in place by the time the hook above reads it. See UPickupRangeSubsystem::ShouldCollectOnAppearing.",
+          "note": "Marks a pickup as one the world save is putting back rather than one that has just been dropped, so reloading a world doesn't hoover up everything left lying around. ActorLoaded runs before BeginPlay, so the mark is always in place by the time the hook above reads it.",
           "anchor": "    UFUNCTION(BlueprintOverride)\n    void ActorLoaded()\n    {\n        Init();\n    }\n",
           "replacement": "    UFUNCTION(BlueprintOverride)\n    void ActorLoaded()\n    {\n        // WITCHSPIRE-MOD BEGIN (pickup range)\n        PickupRange::OnPickupLoadedFromSave(this);\n        // WITCHSPIRE-MOD END\n\n        Init();\n    }\n"
+        },
+        {
+          "file": "Gameplay/Interaction/Interactions/Interaction.as",
+          "note": "The host's range check on every interaction. Each player's own machine asks for loose items within that player's slider, and without this the host would decline anything beyond vanilla's reach. Loose items only: see PickupRange::IsInExtendedReach.",
+          "anchor": "        const bool bIsInRangeCheck = DistanceToInteractorSquared <= MaxInteractionDistanceSquared;\n",
+          "replacement": "        const bool bIsInRangeCheck = DistanceToInteractorSquared <= MaxInteractionDistanceSquared;\n        // WITCHSPIRE-MOD BEGIN (pickup range)\n        if (!bIsInRangeCheck && PickupRange::IsInExtendedReach(InteractableComp, DistanceToInteractorSquared))\n            return true;\n        // WITCHSPIRE-MOD END\n"
         }
       ]
     },
     "EquipCompare": {
-      "description": "Equipment comparison: the damage, item level and rarity of a hovered equipment item against whatever is in that slot now, appended to the game's own item tooltip.",
+      "description": "Equipment comparison: what is worn, or set into the weapons carried, shown beside a hovered item's own tooltip.",
       "hooks": [
         {
           "file": "UserInterface/TooltipAnchor.as",

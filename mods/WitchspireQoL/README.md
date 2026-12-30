@@ -62,34 +62,22 @@ Set it to 0, or untick the box, for vanilla behaviour.
 
 Items that appear *already* inside the range — the logs that land at your feet —
 are collected where they lie, rather than waiting for you to walk out of range
-and back in. (That wait is how the base game behaves: collection happens when
-item and player start overlapping, and something that spawns already overlapping
-never starts.) Items you drop from your inventory are left where they fall,
-because anything the game drops for you comes from a screen that's open at the
-time, and nothing is collected while one is. Items the world save puts back when
-you reload are left alone too, so a pile you parked on purpose survives. If you
-would rather have the plain behaviour back, untick *Collect items that appear
-already in range*.
+and back in, which is what the base game makes you do. Anything still in range
+is asked for again every couple of seconds, so a lag spike or a full bag delays
+an item instead of stranding it.
 
-(That "nothing is collected while a screen is open" rule had stopped working:
-the game moved the inventory out of its menu layers and into the HUD itself, so
-the check that looks for an open menu no longer saw the one menu it is really
-about, and an item dragged out of your bag was hoovered straight back up. It now
-asks the inventory widget directly, the way the game's own inventory key does.)
+Items you drop yourself are left where they fall until you walk away and come
+back. So are the ones the world save puts back when you reload, so a pile you
+parked on purpose survives. If you would rather have the plain behaviour, untick
+*Collect items that appear already in range*.
 
-Moving the slider re-sizes everything already on the ground, so turning the
-feature off really does hand the items back to vanilla rather than just stopping
-new ones from growing.
+**In co-op these settings are yours alone.** Your slider and your off switch
+affect what you pick up and nobody else. The host needs version 2.4 or later for
+anyone to get the extra range, and anyone who wants it needs the mod themselves.
 
-A kill or a felled tree that drops several things at once used to leave one or
-two of them lying there. Two causes, both fixed: an item whose art was still
-loading had nothing to collect yet and spent its whole window waiting (the
-window now starts when the item is actually ready), and one item hitting a
-problem inside the game's own code stopped every item behind it in the queue
-from being tried at all (the queue now resumes where it left off instead of
-starting over). If you want to watch it work, tick *Show pickup counters* in the
-settings menu — the gap between "appeared in range" and "collected" is the whole
-story, and the last line counts the times the game's own code cut a pass short.
+If something isn't being collected, tick *Show pickup counters*: it shows how
+many loose items there are, how many are being left alone on purpose, and how
+many times one has been asked for.
 
 ### Equipment comparison
 Hovering a piece of equipment shows you what you have on in that slot, so you
@@ -98,13 +86,24 @@ numbers. It works anywhere an item tooltip appears — your bag, a chest, the
 hotbar — and never changes anything the tooltip already said, so unticking the
 box gives you the stock tooltip back exactly.
 
-**Side by side** (the default) puts a second tooltip box to the left of the real
-one — the inventory opens against the right edge of the screen, so that is where
-the room is; it goes to the right instead when there is no room on the left,
-as at a workstation. It holds the equipped item in full: its rarity bullets,
-item level, damage, the lot. It is the game's own tooltip, filled with the other item, so there is
-nothing it can leave out. That matters most for armour — two robes of the same
-kind share one item definition and therefore one set of effects, and what
+- **Rings and trinkets** are compared with both of the ones you are wearing.
+- **Weapons** are compared with the weapon in your hand, or the first one on
+  your hotbar if you are holding something else. Tools are compared with tools.
+  Seeds, food and scrolls aren't compared with anything.
+- **Spell gems** are compared with the spell in the matching slot of each weapon
+  you are carrying, at the level, rarity and sigils it has now.
+- **Sigils** are shown next to the spells in your weapons that have sigil slots,
+  each listing the sigils already in it.
+
+"Carrying" means in your hand or on your hotbar, and at most three boxes are
+shown, starting with the weapon in your hand.
+
+**Side by side** (the default) puts another tooltip box beside the real one for
+each item compared. They go to the left, because the inventory opens against the
+right edge of the screen, and to the right when there is no room on the left, as
+at a workstation. Wide ones, such as spell gems, stack underneath. Each is the game's own tooltip filled with the other item, so
+it shows everything: rarity bullets, item level, damage, the lot. That matters
+most for armour — two robes of the same kind share one set of effects, and what
 actually separates them is the rarity roll and the passive effects it brings,
 which only exist as those bullet lines.
 
@@ -116,9 +115,6 @@ less to say about robes and hats, which is why it is no longer the default.
 
 Either way, hovering something you are already wearing adds a plain **You have
 this equipped** line instead, since nothing else in the tooltip tells you that.
-Rings and trinkets are compared against the first of your two slots that is
-filled — the game equips them into numbered sub-slots, and there is no way to
-know which of the two you mean to replace.
 
 Two pieces of equipment with the same name are told apart properly — the
 comparison is against the item you actually have on, not another one that
@@ -128,8 +124,7 @@ title to make that obvious.
 If no comparison appears and you think one should, tick *Log each hover* and
 open the settings menu: the **Last hover** line says exactly which step stopped
 it — the item isn't equipment, nothing is in that slot, you are wearing it
-already, or the box was built and placed, in which case it gives the size and
-position it went to.
+already — or how many boxes it put up.
 
 ### Split stacks — Ctrl+click
 Ctrl+click an item to pick up half the stack, instead of right-clicking and
@@ -169,6 +164,10 @@ you won't notice — which means a chest that trips over something in the game's
 own transfer code costs that one chest instead of every chest behind it and the
 report at the end. If one does, the message says how many.
 
+As a guest in someone else's game, it is the host that moves the items, so the
+message waits for the host to have done it. (It used to count straight away, find
+nothing had moved yet, and tell you the chests had no room.)
+
 ### Auto-run — `H`
 Toggles auto-move-forward. Press again, or tap `A`/`S`/`D`, to cancel. Hold
 Shift while running to sprint, exactly as if you were holding `W` yourself.
@@ -192,9 +191,9 @@ setting is also a console variable (`WitchspireQoL.PickupRange.BonusMeters 8`),
 or edit the defaults in
 `Script/Mods/WitchspireQoL/Settings/QoLSettings.as` and re-run the installer.
 
-**Multiplayer: the host needs the mod.** The overlap that collects an item is
-handled by the server, so a client-only install does very little. Everyone
-having it installed is fine.
+**Multiplayer: everyone who wants a feature needs the mod**, and pickup range
+needs the host to have it too, version 2.4 or later. Everyone running the same
+version is the setup to aim for.
 
 **Game updates can break it.** Some features work by adding a line or two inside
 the game's own script files, matched against the exact surrounding text. When a
@@ -221,8 +220,10 @@ anti-cheat. The game recompiles its AngelScript sources from
 whole mechanism:
 
 - **Added:** this mod's `.as` files, in `Hercules/Script/Mods/WitchspireQoL/`.
-- **Edited:** five of the game's own script files —
-  `Gameplay/Items/ItemPickup.as`, `UserInterface/TooltipAnchor.as`,
+- **Edited:** six of the game's own script files —
+  `Gameplay/Items/ItemPickup.as`,
+  `Gameplay/Interaction/Interactions/Interaction.as`,
+  `UserInterface/TooltipAnchor.as`,
   `UserInterface/Crafting/Inventory/InventoryWidget.as`,
   `UserInterface/HUD/HUDWidget.as` and
   `UserInterface/Crafting/Workstations/WorkstationWidget.as` — each gaining a

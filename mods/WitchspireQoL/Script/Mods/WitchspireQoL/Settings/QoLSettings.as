@@ -25,22 +25,17 @@ namespace QoLSettings
     const FConsoleVariable CraftingUiDebugEnabled("WitchspireQoL.Crafting.LogQuantityUi", false);
 
     // Pickup range (Script/Mods/WitchspireQoL/PickupRange). The bonus is in
-    // metres on top of vanilla's own reach, which is about 2.5m - the item's
-    // interactable capsule plus the player's. Zero, or the switch off, is
-    // exactly vanilla again.
+    // metres on top of vanilla's own reach, which is about 2.5m. Zero, or the
+    // switch off, is exactly vanilla. In co-op these only affect this player.
     const FConsoleVariable PickupRangeEnabled("WitchspireQoL.PickupRange.Enabled", true);
     const FConsoleVariable PickupRangeBonusMeters("WitchspireQoL.PickupRange.BonusMeters", int(3));
 
     // Whether an item that appears already inside the pickup range is collected
     // there and then, instead of waiting for the player to leave the range and
-    // walk back in. See UPickupRangeSubsystem::CollectPass for why that wait
-    // exists at all and what this does about it.
+    // walk back in.
     const FConsoleVariable PickupRangeCollectOnSpawn("WitchspireQoL.PickupRange.CollectOnSpawn", true);
 
-    // Shows the running tally from UPickupRangeSubsystem's GetDiagnosticCounts,
-    // GetDiagnosticGaveUp and GetDiagnosticAborts in the settings menu. The gap
-    // between "appeared in range" and "collected" is the number to watch when
-    // this feature misbehaves, and the other two lines say where it went.
+    // Shows UPickupRangeSubsystem's running counters in the settings menu.
     const FConsoleVariable PickupRangeDebug("WitchspireQoL.PickupRange.ShowCounters", false);
 
     // Equipment comparison (Script/Mods/WitchspireQoL/EquipCompare). Adds the

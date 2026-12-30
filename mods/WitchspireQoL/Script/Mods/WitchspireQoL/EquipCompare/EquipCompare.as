@@ -3,6 +3,10 @@
  * that slot, so you can tell an upgrade from a sidegrade without hovering twice
  * and remembering numbers.
  *
+ * There can be more than one answer - two rings, two trinkets, the spells in
+ * each weapon you carry - in which case each gets a box of its own. What counts
+ * as a counterpart is decided in CollectCounterparts.
+ *
  * Two ways to show it, chosen in the settings menu.
  *
  * **Side by side (the default).** A second tooltip box appears beside the real
@@ -26,8 +30,8 @@
  * is the content of a UMenuAnchor popup, which Slate mounts directly from the
  * widget - there is no UMG panel above it to add a sibling to, and
  * UUserWidget exposes neither its widget tree nor GetWidgetFromName to script,
- * so there is no way inside it either. The clone therefore goes in the viewport
- * and is positioned against the real tooltip's cached geometry every tick,
+ * so there is no way inside it either. The clones therefore go in the viewport
+ * and are positioned against the real tooltip's cached geometry every tick,
  * which is the same thing UGrabbedItemWidget does to follow the mouse
  * (AddToViewport once, then SetPadding from Slate::LocalToViewport each frame).
  * Positioning has to happen on a tick regardless: a widget's cached geometry is
@@ -56,6 +60,10 @@ namespace EquipCompare
     // clear the HUD itself.
     const int CompareZOrder = 500;
 
+    // Two is the most any equipment slot needs. The third is for spell gems and
+    // sigils, which are compared across every weapon carried.
+    const int MaxBoxes = 3;
+
     // Called from UTooltipAnchor once a tooltip has been given its user data.
     // The anchor comes along because it is the only thing that can answer "is
     // this tooltip still up" - UMenuAnchor::IsOpen.
@@ -69,41 +77,90 @@ namespace EquipCompare
     }
 
     /**
-     * What is in a slot, following the numbered sub-slots a few slot types are
-     * really made of.
-     *
-     * An item says it equips to EquipmentSlot.Ring, but it is worn in
-     * EquipmentSlot.Ring.1 or .2 - UInventoryWidget::TransferToEquipmentInventory
-     * is where the game expands the one into the other, and trinkets work the
-     * same way. Asking for the declared slot alone comes back empty every time,
-     * so rings and trinkets would never be compared at all.
-     *
-     * Slot 1 wins when both are filled. There is no way to know which of two
-     * rings the player means to replace, and the box names what it is showing,
-     * so picking the first is at least predictable.
+     * Everything worn in a slot, following the numbered sub-slots that rings and
+     * trinkets are really worn in: an item says it equips to EquipmentSlot.Ring
+     * but sits in .Ring.1 or .Ring.2 (UInventoryWidget::
+     * TransferToEquipmentInventory is where the game expands the one into the
+     * other). Both are returned, since either could be the one to replace.
      */
-    UHercEquipmentInstance FindEquipmentInSlot(UEquipmentComponent EquipmentComp, const FGameplayTag& Slot)
+    void CollectWorn(UEquipmentComponent EquipmentComp, const FGameplayTag& Slot, TArray<UItemStack>& OutStacks)
     {
-        UHercEquipmentInstance Direct = EquipmentComp.GetEquipmentAtSlot(Slot);
-        if (Direct != nullptr)
-            return Direct;
-
         if (Slot == GameplayTags::EquipmentSlot_Ring)
-            return FindFirstFilled(EquipmentComp, GameplayTags::EquipmentSlot_Ring_1, GameplayTags::EquipmentSlot_Ring_2);
-
-        if (Slot == GameplayTags::EquipmentSlot_Trinket)
-            return FindFirstFilled(EquipmentComp, GameplayTags::EquipmentSlot_Trinket_1, GameplayTags::EquipmentSlot_Trinket_2);
-
-        return nullptr;
+        {
+            AddWorn(EquipmentComp, GameplayTags::EquipmentSlot_Ring_1, OutStacks);
+            AddWorn(EquipmentComp, GameplayTags::EquipmentSlot_Ring_2, OutStacks);
+        }
+        else if (Slot == GameplayTags::EquipmentSlot_Trinket)
+        {
+            AddWorn(EquipmentComp, GameplayTags::EquipmentSlot_Trinket_1, OutStacks);
+            AddWorn(EquipmentComp, GameplayTags::EquipmentSlot_Trinket_2, OutStacks);
+        }
+        else
+        {
+            AddWorn(EquipmentComp, Slot, OutStacks);
+        }
     }
 
-    UHercEquipmentInstance FindFirstFilled(UEquipmentComponent EquipmentComp, const FGameplayTag& First, const FGameplayTag& Second)
+    void AddWorn(UEquipmentComponent EquipmentComp, const FGameplayTag& Slot, TArray<UItemStack>& OutStacks)
     {
-        UHercEquipmentInstance Instance = EquipmentComp.GetEquipmentAtSlot(First);
+        UHercEquipmentInstance Instance = EquipmentComp.GetEquipmentAtSlot(Slot);
         if (Instance != nullptr)
-            return Instance;
+            AddReadable(Instance.GetItemStack(), OutStacks);
+    }
 
-        return EquipmentComp.GetEquipmentAtSlot(Second);
+    void AddReadable(UItemStack Stack, TArray<UItemStack>& OutStacks)
+    {
+        if (IsValid(Stack) && Stack.GetItemDefinition() != nullptr)
+            OutStacks.AddUnique(Stack);
+    }
+
+    // What is in the player's hand, then the rest of the hotbar in order.
+    void CollectHandItems(APlayerCharacter Player, UEquipmentComponent EquipmentComp, TArray<UItemStack>& OutStacks)
+    {
+        AddWorn(EquipmentComp, GameplayTags::EquipmentSlot_Hand, OutStacks);
+
+        if (Player.HotbarComp == nullptr || Player.InventoryComp == nullptr)
+            return;
+
+        for (int Slot = 0; Slot < Player.HotbarComp.GetSlotCount(); Slot++)
+            AddReadable(Player.InventoryComp.GetItemStackAtSlot(Slot), OutStacks);
+    }
+
+    /**
+     * Whether two things that both go in the hand are the same sort of thing.
+     *
+     * The hand slot takes anything that can be held - weapons, tools, food,
+     * seeds - so sharing it means nothing by itself, which is how seeds came to
+     * be compared with wands. Weapons compare with weapons, and anything else
+     * only with its own category, provided it does something when swung: that
+     * keeps tools and leaves out food, scrolls and seeds.
+     */
+    bool AreHandItemsComparable(const UItemStack A, const UItemStack B)
+    {
+        const bool bWeaponA = IsAnyWeapon(A);
+        const bool bWeaponB = IsAnyWeapon(B);
+        if (bWeaponA || bWeaponB)
+            return bWeaponA && bWeaponB;
+
+        const FGameplayTag Action = A.GetActionSequenceType();
+        const FGameplayTag Category = A.GetItemDefinition().DisplayCategory;
+        return Action.IsValid() && Action == B.GetActionSequenceType()
+            && Category.IsValid() && Category == B.GetItemDefinition().DisplayCategory;
+    }
+
+    // Both tests are needed. Only weapons that take spell gems have the weapon
+    // fragment - most named wands and spellblades don't. The categories are the
+    // ones the game's own UItemStack IsWeapon looks for, which can't be called
+    // here because it won't take a const item.
+    bool IsAnyWeapon(const UItemStack Stack)
+    {
+        if (Stack.GetRuntimeFragment_Weapon() != nullptr)
+            return true;
+
+        const FGameplayTagContainer Categories = Stack.GetItemDefinition().Categories;
+        return Categories.HasTagExact(GameplayTags::EntityCategories_Item_Weapon_Wand)
+            || Categories.HasTagExact(GameplayTags::EntityCategories_Item_Weapon_Spellblade)
+            || Categories.HasTagExact(GameplayTags::EntityCategories_Item_Weapon_Staff);
     }
 
     //=========================================================================
@@ -175,15 +232,37 @@ namespace EquipCompare
         if (!bAnyDifference)
             AddRow(Tooltip, "Nothing to choose between them", true);
 
-        // The list and its spacer are collapsed by SetUserData unless the item
-        // had gameplay effects of its own, so an item whose only attribute rows
-        // are these ones would otherwise add them to something invisible.
+        ShowRows(Tooltip);
+    }
+
+    // The same for a spell in a weapon, which has a level, a rarity and sigils
+    // but nothing that adds up to a better-or-worse figure.
+    void AddSpellRows(UItemTooltipWidget Tooltip, const FCompareTarget& Target)
+    {
+        const FString RarityName = GetRarityName(Target.Spell.Rarity);
+        AddRow(Tooltip, f"{Target.Title} ({RarityName}, Lv {Target.Spell.Level})", true);
+
+        for (const FSigilInstance& Sigil : Target.Spell.Sigils)
+        {
+            const UItemDefinition SigilItem = Sigil.SigilItemTag.IsValid() ? ItemUtils::GetItemDefinitionFromSigil(Sigil) : nullptr;
+            if (SigilItem == nullptr)
+                continue;
+
+            const FString SigilName = SigilItem.DisplayName.ToString();
+            AddRow(Tooltip, f"  sigil: {SigilName}", true);
+        }
+
+        ShowRows(Tooltip);
+    }
+
+    // The list and its spacer are collapsed by SetUserData unless the item had
+    // gameplay effects of its own, and it invalidates before these rows exist.
+    void ShowRows(UItemTooltipWidget Tooltip)
+    {
         Tooltip.ListView_Attributes.SetVisibility(ESlateVisibility::HitTestInvisible);
         if (Tooltip.Spacer_Attributes != nullptr)
             Tooltip.Spacer_Attributes.SetVisibility(ESlateVisibility::HitTestInvisible);
 
-        // SetUserData invalidates at the end of its own work, which is before
-        // this ran, so the rows added above need their own.
         Tooltip.InvalidateLayoutAndVolatility();
     }
 
@@ -263,11 +342,51 @@ namespace EquipCompare
 }
 
 /**
- * Owns the second tooltip box: builds it once, keeps it filled with the right
- * item, and keeps it beside the real tooltip.
+ * One thing to compare the hovered item with: either an item the player has on,
+ * or a spell set into a weapon. A spell in a weapon is not an item stack - the
+ * gem is used up when it goes in - so it is carried as the spell itself.
+ */
+USTRUCT()
+struct FCompareTarget
+{
+    UPROPERTY()
+    UItemStack Stack = nullptr;
+
+    UPROPERTY()
+    bool bIsSpell = false;
+
+    UPROPERTY()
+    FSpellInstance Spell;
+
+    UPROPERTY()
+    FString Title;
+};
+
+// One extra tooltip on screen. Built once from the first tooltip's own
+// blueprint class and reused, rather than constructed afresh on every hover.
+USTRUCT()
+struct FCompareBox
+{
+    UPROPERTY()
+    UItemTooltipWidget Widget = nullptr;
+
+    UPROPERTY()
+    bool bFilled = false;
+
+    UPROPERTY()
+    bool bShown = false;
+
+    // Set once FillBox has had to activate the widget to keep it visible.
+    UPROPERTY()
+    bool bActivated = false;
+};
+
+/**
+ * Owns the extra tooltip boxes: builds them, keeps them filled with the right
+ * items, and keeps them beside the real tooltip.
  *
- * A subsystem rather than something the hook does inline because the box has to
- * be positioned from a tick. A widget's cached geometry is zero until it has
+ * A subsystem rather than something the hook does inline because the boxes have
+ * to be positioned from a tick. A widget's cached geometry is zero until it has
  * been painted, so the real tooltip's position is simply not knowable at the
  * moment the hook runs, and the tooltip also moves - the anchor re-places it as
  * the cursor crosses from one slot to the next.
@@ -284,68 +403,51 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
     UPROPERTY()
     private UItemTooltipWidget WatchedTooltip;
 
-    // The clone. Built once from the first tooltip's own blueprint class and
-    // then reused - rebuilding it per hover would mean a widget construction
-    // every time the cursor crossed a slot.
+    // What the current hover is being compared with, and the boxes showing it,
+    // index for index. There can be more boxes than targets.
     UPROPERTY()
-    private UItemTooltipWidget CompareWidget;
+    private TArray<FCompareTarget> Targets;
 
-    // What the clone is currently showing, so SetUserData - which rebuilds
-    // every list in the tooltip - only runs when the answer changes rather than
-    // every frame.
     UPROPERTY()
-    private UItemStack AppliedEquipped;
-
-    // What it *should* be showing, decided by the hook.
-    UPROPERTY()
-    private UItemStack WantedEquipped;
-
-    private bool bCompareShown = false;
-
-    // Set once the self-healing step below has had to activate the clone, so
-    // it is only done once and only if it was needed. See FillBox.
-    private bool bActivatedClone = false;
+    private TArray<FCompareBox> Boxes;
 
     // What the last hover came to, branch by branch, for the settings menu and
     // the log. Every path through this feature writes one, including the paths
     // that do nothing, because "the box didn't appear" has a dozen causes that
-    // look identical from the outside and guessing between them has already
-    // cost a round trip.
+    // look identical from the outside.
     private FString Status = "nothing hovered yet";
 
     // Whether the current hover has reached an answer worth keeping. The
-    // waiting states - the tooltip delay has not elapsed, the tooltip has not
-    // been painted - are true but fleeting, and the cursor leaving an item puts
-    // the feature straight back into one of them. Without this the reading in
-    // the settings menu would always be "tooltip is not open", which is the one
-    // thing nobody needs to be told.
+    // waiting states are true but fleeting, and the cursor leaving an item puts
+    // the feature straight back into one of them.
     private bool bStatusSettled = false;
+
+    // How many boxes the last "showing" status said were on screen.
+    private int ReportedPlaced = 0;
 
     UFUNCTION(BlueprintOverride)
     void Tick(float DeltaTime)
     {
-        if (!ShouldShowBox())
+        // Every path out of here that shows nothing has to hide what was up.
+        if (!ShouldShowBoxes() || !EnsureBoxes())
         {
-            HideBox();
-            return;
-        }
-
-        if (!EnsureBox())
-        {
-            HideBox();
+            HideBoxesFrom(0);
             return;
         }
 
         // Position before showing, not after: until the real tooltip has been
         // painted there is nothing to measure from, and a box made visible
         // before then would sit in the corner of the screen.
-        if (!PositionBox())
+        if (!PositionBoxes())
         {
-            HideBox();
+            HideBoxesFrom(0);
             return;
         }
 
-        FillBox();
+        for (int Index = 0; Index < Targets.Num(); Index++)
+            FillBox(Index);
+
+        HideBoxesFrom(Targets.Num());
     }
 
     /**
@@ -357,7 +459,7 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
     {
         WatchedAnchor = nullptr;
         WatchedTooltip = nullptr;
-        WantedEquipped = nullptr;
+        Targets.Empty();
         bStatusSettled = false;
 
         if (!QoLSettings::EquipCompareEnabled.GetBool())
@@ -392,60 +494,77 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
 
         const FString HoveredName = EquipCompare::DescribeItem(Hovered);
 
-        UItemStack Equipped = FindCounterpartAndExplain(ItemTooltip, Hovered, HoveredName);
-        if (Equipped == nullptr)
+        CollectCounterparts(ItemTooltip, Hovered, HoveredName);
+        if (Targets.IsEmpty())
             return;
 
-        const FString EquippedName = EquipCompare::DescribeItem(Equipped);
+        const int Count = Targets.Num();
 
         if (!QoLSettings::EquipCompareSideBySide.GetBool())
         {
-            EquipCompare::AddComparisonRows(ItemTooltip, Hovered, Equipped);
-            SetStatus(f"{HoveredName} vs {EquippedName}: rows added to the tooltip");
+            for (const FCompareTarget& Target : Targets)
+            {
+                if (Target.bIsSpell)
+                    EquipCompare::AddSpellRows(ItemTooltip, Target);
+                else
+                    EquipCompare::AddComparisonRows(ItemTooltip, Hovered, Target.Stack);
+            }
+
+            SetStatus(f"{HoveredName}: compared with {Count} item(s), as rows in the tooltip");
             return;
         }
 
+        for (int Index = 0; Index < Boxes.Num(); Index++)
+            Boxes[Index].bFilled = false;
+
         WatchedAnchor = Anchor;
         WatchedTooltip = ItemTooltip;
-        WantedEquipped = Equipped;
-        SetTransientStatus(f"{HoveredName} vs {EquippedName}: box wanted, waiting for the tooltip to be drawn");
+        SetTransientStatus(f"{HoveredName}: {Count} box(es) wanted, waiting for the tooltip to be drawn");
     }
 
     /**
-     * Whatever is currently in the slot this item would equip to, with a reason
-     * recorded for each way it can come back empty.
+     * Fills Targets with whatever the hovered item should be compared with,
+     * recording a reason for each way there can be nothing.
      *
      * The slot comes from the hovered item's own UItemFragment_Equipment rather
      * than from UEquipmentComponent::FindEquipmentSlotFromItemStack, which
      * answers the different question of where this stack is equipped right now
      * - null for the one case that matters, an item sitting in a bag.
-     *
-     * Both presentations go through here, so there is one walk rather than a
-     * plain one and a diagnostic one: recording the branch is cheap and the
-     * branches are the whole point of the diagnostic. The one thing it does
-     * beyond answering is the "You have this equipped" row, which belongs to the
-     * branch that finds it rather than to either presentation.
      */
-    private UItemStack FindCounterpartAndExplain(UItemTooltipWidget Tooltip, const UItemStack Hovered, const FString& HoveredName)
+    private void CollectCounterparts(UItemTooltipWidget Tooltip, const UItemStack Hovered, const FString& HoveredName)
     {
         const UItemDefinition ItemDefinition = Hovered.GetItemDefinition();
         if (ItemDefinition == nullptr)
         {
             SetStatus(f"{HoveredName}: no item definition");
-            return nullptr;
+            return;
+        }
+
+        APlayerCharacter Player = Game::GetLocalPlayer();
+        UEquipmentComponent EquipmentComp = Player != nullptr ? UEquipmentComponent::Get(Player) : nullptr;
+        if (EquipmentComp == nullptr)
+        {
+            SetStatus(f"{HoveredName}: no local player, or one with no equipment component");
+            return;
+        }
+
+        const UItemFragment_Spell SpellFrag = ItemDefinition.GetFragment(UItemFragment_Spell);
+        if (SpellFrag != nullptr || ItemDefinition.GetFragment(UItemFragment_Sigil) != nullptr)
+        {
+            CollectSpells(Player, EquipmentComp, SpellFrag);
+            if (Targets.IsEmpty())
+            {
+                const FString Wanted = SpellFrag != nullptr ? "a spell in that slot" : "a spell with sigil slots";
+                SetStatus(f"{HoveredName}: no weapon in your hand or hotbar has {Wanted}");
+            }
+            return;
         }
 
         const UItemFragment_Equipment EquipmentFrag = ItemDefinition.GetFragment_Equipment();
-        if (EquipmentFrag == nullptr)
+        if (EquipmentFrag == nullptr || !EquipmentFrag.EquipsToSlot.IsValid())
         {
-            SetStatus(f"{HoveredName}: not equipment (no UItemFragment_Equipment)");
-            return nullptr;
-        }
-
-        if (!EquipmentFrag.EquipsToSlot.IsValid())
-        {
-            SetStatus(f"{HoveredName}: equipment with no slot tag");
-            return nullptr;
+            SetStatus(f"{HoveredName}: not equipment");
+            return;
         }
 
         const FName SlotName = EquipmentFrag.EquipsToSlot.GetTagName();
@@ -453,65 +572,132 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
         if (EquipmentFrag.EquipsToSlot == GameplayTags::EquipmentSlot_Familiar)
         {
             SetStatus(f"{HoveredName}: familiar, deliberately not compared");
-            return nullptr;
+            return;
         }
 
-        APlayerCharacter Player = Game::GetLocalPlayer();
-        if (Player == nullptr)
-        {
-            SetStatus(f"{HoveredName}: no local player");
-            return nullptr;
-        }
+        TArray<UItemStack> Worn;
+        EquipCompare::CollectWorn(EquipmentComp, EquipmentFrag.EquipsToSlot, Worn);
 
-        UEquipmentComponent EquipmentComp = UEquipmentComponent::Get(Player);
-        if (EquipmentComp == nullptr)
+        for (UItemStack Stack : Worn)
         {
-            SetStatus(f"{HoveredName}: player has no equipment component");
-            return nullptr;
-        }
+            if (Stack != Hovered)
+                continue;
 
-        UHercEquipmentInstance EquipmentInstance = EquipCompare::FindEquipmentInSlot(EquipmentComp, EquipmentFrag.EquipsToSlot);
-        if (EquipmentInstance == nullptr)
-        {
-            SetStatus(f"{HoveredName}: nothing equipped in slot {SlotName}");
-            return nullptr;
-        }
-
-        UItemStack Equipped = EquipmentInstance.GetItemStack();
-        if (!IsValid(Equipped) || Equipped.GetItemDefinition() == nullptr)
-        {
-            SetStatus(f"{HoveredName}: slot {SlotName} holds an item with no definition");
-            return nullptr;
-        }
-
-        if (Equipped == Hovered)
-        {
-            // Worth saying on the tooltip rather than only in the diagnostic.
             // Nothing else marks an equipped item as equipped once you are
             // looking at its tooltip, and "no comparison appeared" otherwise
             // reads as the feature having failed.
             EquipCompare::AddRow(Tooltip, "You have this equipped", true);
-            Tooltip.ListView_Attributes.SetVisibility(ESlateVisibility::HitTestInvisible);
-            if (Tooltip.Spacer_Attributes != nullptr)
-                Tooltip.Spacer_Attributes.SetVisibility(ESlateVisibility::HitTestInvisible);
-            Tooltip.InvalidateLayoutAndVolatility();
-
+            EquipCompare::ShowRows(Tooltip);
             SetStatus(f"{HoveredName}: this is the item you have on, nothing to compare");
-            return nullptr;
+            return;
         }
 
-        return Equipped;
+        if (EquipmentFrag.IsHandEquipment())
+        {
+            // The first match only, starting with what is actually in hand. A
+            // weapon hovered while holding a pickaxe still gets a comparison,
+            // from the hotbar.
+            TArray<UItemStack> HandItems;
+            EquipCompare::CollectHandItems(Player, EquipmentComp, HandItems);
+
+            for (UItemStack Stack : HandItems)
+            {
+                if (Stack == Hovered || !EquipCompare::AreHandItemsComparable(Hovered, Stack))
+                    continue;
+
+                AddStackTarget(Stack, Worn.Contains(Stack) ? "Equipped" : "On your hotbar");
+                return;
+            }
+
+            SetStatus(f"{HoveredName}: nothing of the same kind in your hand or hotbar");
+            return;
+        }
+
+        for (UItemStack Stack : Worn)
+            AddStackTarget(Stack, "Equipped");
+
+        if (Targets.IsEmpty())
+            SetStatus(f"{HoveredName}: nothing equipped in slot {SlotName}");
+    }
+
+    private void AddStackTarget(UItemStack Stack, const FString& Prefix)
+    {
+        const FString ItemName = EquipCompare::DescribeItem(Stack);
+
+        FCompareTarget Target;
+        Target.Stack = Stack;
+        Target.Title = f"{Prefix}: {ItemName}";
+        Targets.Add(Target);
+    }
+
+    /**
+     * The spells set into the weapons the player is carrying, the one in hand
+     * first.
+     *
+     * A gem only fits the slot its spell is made for, so it is compared with
+     * the spell in that slot of each weapon. A sigil - no spell of its own, so
+     * HoveredSpell is null - goes into a spell, so it is shown every spell that
+     * has room for sigils, each listing the ones it holds.
+     */
+    private void CollectSpells(APlayerCharacter Player, UEquipmentComponent EquipmentComp, const UItemFragment_Spell HoveredSpell)
+    {
+        TArray<UItemStack> HandItems;
+        EquipCompare::CollectHandItems(Player, EquipmentComp, HandItems);
+
+        for (UItemStack Weapon : HandItems)
+        {
+            const UItemRuntimeFragment_Weapon WeaponFrag = Weapon.GetRuntimeFragment_Weapon();
+            if (WeaponFrag == nullptr)
+                continue;
+
+            if (HoveredSpell == nullptr)
+            {
+                AddSpellTarget(Weapon, WeaponFrag.GetSpellPrimary(), true);
+                AddSpellTarget(Weapon, WeaponFrag.GetSpellInvoked(), true);
+            }
+            else if (HoveredSpell.SpellDefinition.SpellInputType == ESpellInputType::Invoked)
+            {
+                AddSpellTarget(Weapon, WeaponFrag.GetSpellInvoked(), false);
+            }
+            else
+            {
+                AddSpellTarget(Weapon, WeaponFrag.GetSpellPrimary(), false);
+            }
+        }
+    }
+
+    private void AddSpellTarget(UItemStack Weapon, const FSpellInstance& Spell, bool bNeedsSigilSlots)
+    {
+        if (Targets.Num() >= EquipCompare::MaxBoxes || !Spell.SpellItemTag.IsValid() || !Spell.IsValid())
+            return;
+
+        // A spell has as many sigil slots as its rarity is above Common.
+        if (bNeedsSigilSlots && int(Spell.Rarity) == 0 && Spell.Sigils.IsEmpty())
+            return;
+
+        const UItemDefinition SpellItem = ItemUtils::GetItemDefinitionFromSpell(Spell);
+        if (SpellItem == nullptr)
+            return;
+
+        const FString SpellName = SpellItem.DisplayName.ToString();
+        const FString WeaponName = Weapon.GetDisplayName().ToString();
+
+        FCompareTarget Target;
+        Target.bIsSpell = true;
+        Target.Spell = Spell;
+        Target.Title = WeaponName.IsEmpty() ? f"Imbued: {SpellName}" : f"{WeaponName}: {SpellName}";
+        Targets.Add(Target);
     }
 
     // Whether there is a tooltip on screen with something to compare against.
     // The anchor is asked rather than the widget because a closed popup leaves
     // its widget alive and perfectly valid, just unmounted.
-    private bool ShouldShowBox()
+    private bool ShouldShowBoxes()
     {
         if (!QoLSettings::EquipCompareEnabled.GetBool() || !QoLSettings::EquipCompareSideBySide.GetBool())
             return false;
 
-        if (!IsValid(WatchedTooltip) || !IsValid(WantedEquipped))
+        if (!IsValid(WatchedTooltip) || Targets.IsEmpty())
             return false;
 
         if (!IsValid(WatchedAnchor))
@@ -526,11 +712,18 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
             return false;
         }
 
+        // Stored, sold or upgraded away while the tooltip was up.
+        for (const FCompareTarget& Target : Targets)
+        {
+            if (!Target.bIsSpell && !IsValid(Target.Stack))
+                return false;
+        }
+
         return true;
     }
 
     /**
-     * Builds the clone on first use.
+     * Builds the boxes on first use, as many as are wanted.
      *
      * The class comes from the live tooltip rather than being named, because
      * the tooltip is a widget blueprint and script cannot name one: UCLASS
@@ -543,11 +736,22 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
      * a tooltip has no business moving the player in or out of menu input, and
      * Game is the value that means "leave it alone".
      */
-    private bool EnsureBox()
+    private bool EnsureBoxes()
     {
-        if (IsValid(CompareWidget))
-            return true;
+        while (Boxes.Num() < Targets.Num())
+            Boxes.Add(FCompareBox());
 
+        for (int Index = 0; Index < Targets.Num(); Index++)
+        {
+            if (!IsValid(Boxes[Index].Widget) && !BuildBox(Index))
+                return false;
+        }
+
+        return true;
+    }
+
+    private bool BuildBox(int Index)
+    {
         if (!IsValid(WatchedTooltip))
             return false;
 
@@ -565,37 +769,40 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
             return false;
         }
 
-        CompareWidget = Cast<UItemTooltipWidget>(Created);
-        if (CompareWidget == nullptr)
+        UItemTooltipWidget Widget = Cast<UItemTooltipWidget>(Created);
+        if (Widget == nullptr)
         {
             SetStatus("clone: built, but it is not a UItemTooltipWidget");
             return false;
         }
 
-        CompareWidget.InputConfig = EHercWidgetInputMode::Game;
-        CompareWidget.ExtraBackHandlers.Empty();
-        CompareWidget.AddToViewport(EquipCompare::CompareZOrder);
-        CompareWidget.SetVisibility(ESlateVisibility::Collapsed);
+        Widget.InputConfig = EHercWidgetInputMode::Game;
+        Widget.ExtraBackHandlers.Empty();
+        Widget.AddToViewport(EquipCompare::CompareZOrder);
+        Widget.SetVisibility(ESlateVisibility::Collapsed);
 
-        AppliedEquipped = nullptr;
-        bCompareShown = false;
-        bActivatedClone = false;
+        FCompareBox Box;
+        Box.Widget = Widget;
+        Boxes[Index] = Box;
         return true;
     }
 
     /**
-     * Puts the box beside the real tooltip, flipping to its left when there is
-     * no room on the right. False means "not yet" - the real tooltip has not
+     * Lines the boxes up beside the real tooltip: leftwards from it while there
+     * is room, then rightwards, then underneath the last box placed - gem
+     * tooltips do not wrap their text, and two of them side by side can be
+     * wider than the screen. False means "not yet" - the real tooltip has not
      * been painted, so there is nothing to measure from.
+     *
+     * The left is the preferred side because the inventory opens against the
+     * right edge of the screen.
      *
      * AddToViewport plus SetPadding is the game's own way of placing a
      * viewport widget by hand - UGrabbedItemWidget does exactly this to follow
      * the cursor - and Slate::LocalToViewport is how it gets from a widget's
-     * own geometry to the coordinates SetPadding wants. The two large negative
-     * margins are that widget's trick too: they keep the box from being
-     * stretched by the fullscreen slot it is sitting in.
+     * own geometry to the coordinates SetPadding wants.
      */
-    private bool PositionBox()
+    private bool PositionBoxes()
     {
         const FGeometry TooltipGeometry = WatchedTooltip.GetCachedGeometry();
         const FVector2D TooltipSize = TooltipGeometry.GetLocalSize();
@@ -606,73 +813,130 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
             return false;
         }
 
-        const FVector2D BoxSize = MeasureBox();
-        const bool bSizeKnown = BoxSize.X > 0.0f;
+        FVector2D UnusedPixel;
+        FVector2D LeftEdge;
+        FVector2D RightEdge;
+        Slate::LocalToViewport(TooltipGeometry, FVector2D(0, 0), UnusedPixel, LeftEdge);
+        Slate::LocalToViewport(TooltipGeometry, FVector2D(TooltipSize.X, 0), UnusedPixel, RightEdge);
 
-        // Measured off screen for one frame. Placing the box to the *left* of
-        // the tooltip needs its width, and a widget has no width until it has
-        // been laid out at least once - so the first frame parks it far off the
-        // left edge, where it lays out and is measured without ever being seen,
-        // and the frame after that puts it where it belongs. Hiding it instead
-        // would not do: a hidden widget is still arranged, but relying on that
-        // to produce a size is one more thing that can quietly be false.
-        if (!bSizeKnown)
-        {
-            CompareWidget.SetPadding(FMargin(EquipCompare::OffScreenX, 0, -4000, -4000));
-            SetTransientStatus("measuring the box off screen");
-            return true;
-        }
-
-        // The left is the preferred side: the inventory opens against the right
-        // edge of the screen, so the room is on the left, and a box put to the
-        // right of a tooltip that is already near the edge has nowhere to go.
-        FVector2D LeftPixel;
-        FVector2D LeftViewport;
-        Slate::LocalToViewport(TooltipGeometry, FVector2D(0, 0), LeftPixel, LeftViewport);
-
-        FVector2D Target = LeftViewport;
-        Target.X -= BoxSize.X + EquipCompare::BoxGap;
-        bool bOnLeft = true;
-
-        if (Target.X < 0.0f)
-        {
-            // Not enough room on the left after all - a tooltip against the
-            // left edge of the screen, which happens at a workstation.
-            FVector2D RightPixel;
-            FVector2D RightViewport;
-            Slate::LocalToViewport(TooltipGeometry, FVector2D(TooltipSize.X, 0), RightPixel, RightViewport);
-
-            Target = RightViewport;
-            Target.X += EquipCompare::BoxGap;
-            bOnLeft = false;
-        }
-
-        // Nudged back on screen rather than left hanging off the bottom, which
-        // a tall box beside a tooltip low in the inventory would otherwise do.
         const float32 ViewportScale = WidgetLayout::GetViewportScale();
         const FVector2D ViewportPixels = WidgetLayout::GetViewportSize();
         const float InverseScale = ViewportScale > 0.0f ? 1.0f / ViewportScale : 1.0f;
+        const float ViewportWidth = float(ViewportPixels.X) * InverseScale;
         const float ViewportHeight = float(ViewportPixels.Y) * InverseScale;
 
-        if (BoxSize.Y > 0.0f && float(Target.Y) + float(BoxSize.Y) > ViewportHeight)
-            Target.Y = ViewportHeight - BoxSize.Y;
+        // The nearest free x on each side, moving outwards as boxes are placed.
+        float FreeLeft = float(LeftEdge.X);
+        float FreeRight = float(RightEdge.X);
 
-        if (Target.Y < 0.0f)
-            Target.Y = 0.0f;
+        // The column the last box went into: the edge its boxes line up
+        // against, which side of the tooltip that is, and where each box is.
+        float ColumnEdge = 0.0f;
+        bool bColumnOnLeft = true;
+        float ColumnBottom = 0.0f;
+        TArray<int> Column;
+        TArray<FVector2D> Spots;
+        Spots.SetNum(Targets.Num());
 
-        // The two large negative insets are UGrabbedItemWidget's trick for a
-        // viewport widget: AddToViewport anchors to all four screen edges, so
-        // these four numbers are insets, and leaving the right and bottom well
-        // past the edge stops the slot squeezing the box.
-        CompareWidget.SetPadding(FMargin(float(Target.X), float(Target.Y), -4000, -4000));
+        int Placed = 0;
+        bool bMeasuring = false;
 
-        const int PosX = Math::RoundToInt(Target.X);
-        const int PosY = Math::RoundToInt(Target.Y);
-        const int BoxW = Math::RoundToInt(BoxSize.X);
-        const int BoxH = Math::RoundToInt(BoxSize.Y);
-        const FString Side = bOnLeft ? "left" : "right";
-        SetStatus(f"box {BoxW}x{BoxH} at {PosX},{PosY}, on the {Side} of the tooltip, visibility {DescribeVisibility()}");
+        for (int Index = 0; Index < Targets.Num(); Index++)
+        {
+            const FVector2D BoxSize = MeasureBox(Boxes[Index].Widget);
+            const float Width = float(BoxSize.X);
+            const float Height = float(BoxSize.Y);
+
+            // A widget has no width until it has been laid out once, so its
+            // first frame is spent far off the left edge being measured.
+            if (Width <= 0.0f)
+            {
+                PlaceBox(Index, EquipCompare::OffScreenX, 0.0f);
+                bMeasuring = true;
+                continue;
+            }
+
+            const float LeftX = FreeLeft - EquipCompare::BoxGap - Width;
+            const float RightX = FreeRight + EquipCompare::BoxGap;
+            const bool bFitsLeft = LeftX >= 0.0f;
+
+            // The first box always goes somewhere, even if part of it hangs off.
+            if (bFitsLeft || Index == 0 || RightX + Width <= ViewportWidth)
+            {
+                bColumnOnLeft = bFitsLeft;
+                ColumnEdge = bFitsLeft ? FreeLeft - EquipCompare::BoxGap : RightX;
+
+                // Nudged up rather than left hanging off the bottom, which a
+                // tall box beside a tooltip low in the inventory would do.
+                const float Y = Math::Max(Math::Min(float(LeftEdge.Y), ViewportHeight - Height), 0.0f);
+                Spots[Index] = FVector2D(bFitsLeft ? LeftX : RightX, Y);
+
+                if (bFitsLeft)
+                    FreeLeft = LeftX;
+                else
+                    FreeRight = RightX + Width;
+
+                Column.Empty();
+                ColumnBottom = Y + Height;
+            }
+            else
+            {
+                const float X = bColumnOnLeft ? ColumnEdge - Width : ColumnEdge;
+                const float Y = ColumnBottom + EquipCompare::BoxGap;
+                const float Overflow = Math::Max(Y + Height - ViewportHeight, 0.0f);
+                const bool bFitsAcross = X >= 0.0f && X + Width <= ViewportWidth;
+
+                if (Column.IsEmpty() || !bFitsAcross || Spots[Column[0]].Y < Overflow)
+                {
+                    PlaceBox(Index, EquipCompare::OffScreenX, 0.0f);
+                    continue;
+                }
+
+                // Too low for one more, so the whole column moves up.
+                for (int Above : Column)
+                {
+                    Spots[Above].Y -= Overflow;
+                    PlaceBox(Above, float(Spots[Above].X), float(Spots[Above].Y));
+                }
+
+                Spots[Index] = FVector2D(X, Y - Overflow);
+                ColumnBottom = Y - Overflow + Height;
+
+                // Anything placed beside this column has to clear its widest box.
+                if (bColumnOnLeft)
+                    FreeLeft = Math::Min(FreeLeft, X);
+                else
+                    FreeRight = Math::Max(FreeRight, X + Width);
+            }
+
+            Column.Add(Index);
+            PlaceBox(Index, float(Spots[Index].X), float(Spots[Index].Y));
+            Placed += 1;
+        }
+
+        if (bMeasuring)
+        {
+            SetTransientStatus("measuring the boxes off screen");
+        }
+        else if (!bStatusSettled || Placed != ReportedPlaced)
+        {
+            // Only when it changes: this runs every frame. It can change after
+            // the first frame, because a box is measured before it is filled.
+            ReportedPlaced = Placed;
+            const int Wanted = Targets.Num();
+            const FString FirstTitle = Targets[0].Title;
+            SetStatus(f"showing {Placed} of {Wanted} box(es), first is '{FirstTitle}'");
+        }
+
         return true;
+    }
+
+    // AddToViewport anchors a widget to all four screen edges, so these numbers
+    // are insets; the right and bottom ones are left well past the edge to stop
+    // the slot squeezing the box.
+    private void PlaceBox(int Index, float X, float Y)
+    {
+        Boxes[Index].Widget.SetPadding(FMargin(X, Y, -4000, -4000));
     }
 
     /**
@@ -687,45 +951,45 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
      * its contents, so that is the thing to measure - the same Border the
      * tooltip restyles per rarity.
      */
-    private FVector2D MeasureBox() const
+    private FVector2D MeasureBox(UItemTooltipWidget Widget) const
     {
-        if (!IsValid(CompareWidget) || CompareWidget.Border == nullptr)
+        if (Widget.Border == nullptr)
             return FVector2D(0, 0);
 
-        const FVector2D FromGeometry = CompareWidget.Border.GetCachedGeometry().GetLocalSize();
+        const FVector2D FromGeometry = Widget.Border.GetCachedGeometry().GetLocalSize();
         if (FromGeometry.X > 0.0f)
             return FromGeometry;
 
-        return CompareWidget.Border.GetDesiredSize();
+        return Widget.Border.GetDesiredSize();
     }
 
-    // Fills the clone, titles it so the two boxes can be told apart, and shows
-    // it. Only re-filled when the item has changed: SetUserData rebuilds every
-    // list in the tooltip, which is not a per-frame job.
-    private void FillBox()
+    // Fills a box, titles it so it can be told from the real tooltip, and shows
+    // it. Only once per hover: SetUserData rebuilds every list in the tooltip.
+    private void FillBox(int Index)
     {
-        if (AppliedEquipped != WantedEquipped)
+        UItemTooltipWidget Widget = Boxes[Index].Widget;
+
+        if (!Boxes[Index].bFilled)
         {
-            CompareWidget.SetUserData(WantedEquipped);
+            // Marked first, so that an error inside the game's own tooltip code
+            // is hit once per hover rather than once per frame.
+            Boxes[Index].bFilled = true;
 
-            // The game's own title, prefixed. Without this the two boxes are
-            // identical in form and the player has to work out which is which
-            // from the contents.
-            if (CompareWidget.Text_Title != nullptr)
-            {
-                const FString EquippedName = EquipCompare::DescribeItem(WantedEquipped);
-                CompareWidget.Text_Title.SetText(FText::FromString(f"Equipped: {EquippedName}"));
-            }
+            if (Targets[Index].bIsSpell)
+                FillWithSpell(Widget, Targets[Index].Spell);
+            else
+                Widget.SetUserData(Targets[Index].Stack);
 
-            AppliedEquipped = WantedEquipped;
+            if (Widget.Text_Title != nullptr)
+                Widget.Text_Title.SetText(FText::FromString(Targets[Index].Title));
         }
 
         // HitTestInvisible, not Visible: the box sits next to the item the
         // cursor is on, and a hoverable box there would fight the hover that
         // opened it. Set every tick rather than once, because CommonUI can
         // collapse an activatable widget behind our back.
-        CompareWidget.SetVisibility(ESlateVisibility::HitTestInvisible);
-        bCompareShown = true;
+        Widget.SetVisibility(ESlateVisibility::HitTestInvisible);
+        Boxes[Index].bShown = true;
 
         // Self-healing, and the reason this isn't activated up front. A
         // UCommonActivatableWidget whose blueprint ties visibility to
@@ -734,47 +998,76 @@ class UEquipCompareSubsystem : UScriptWorldSubsystem
         // registers an input config and back handlers for no reason. So: ask
         // for visible, read back what stuck, and only activate if something
         // overrode us.
-        if (!bActivatedClone && CompareWidget.GetVisibility() != ESlateVisibility::HitTestInvisible)
+        if (!Boxes[Index].bActivated && Widget.GetVisibility() != ESlateVisibility::HitTestInvisible)
         {
-            CompareWidget.ActivateWidget();
-            CompareWidget.SetVisibility(ESlateVisibility::HitTestInvisible);
-            bActivatedClone = true;
-            LogLine("the clone would not stay visible, so it has been activated - this is expected to be a one-off");
+            Widget.ActivateWidget();
+            Widget.SetVisibility(ESlateVisibility::HitTestInvisible);
+            Boxes[Index].bActivated = true;
+            LogLine("a box would not stay visible, so it has been activated - this is expected to be a one-off");
         }
     }
 
-    private void HideBox()
+    /**
+     * Shows a spell that is set into a weapon as if it were still a gem.
+     *
+     * The game's tooltip can only be given a gem that exists as an item, or a
+     * kind of gem - which it draws at level one and default rarity. So it is
+     * given the kind, and the parts that depend on this particular spell are
+     * then written over the top, the way UItemTooltipWidget::SetUserData and
+     * its private AddSpellInput fill them for a real one.
+     */
+    private void FillWithSpell(UItemTooltipWidget Widget, const FSpellInstance& Spell)
     {
-        if (!bCompareShown)
+        const UItemDefinition SpellItem = ItemUtils::GetItemDefinitionFromSpell(Spell);
+        if (SpellItem == nullptr)
             return;
 
-        if (IsValid(CompareWidget))
-            CompareWidget.SetVisibility(ESlateVisibility::Collapsed);
+        Widget.SetUserData(SpellItem);
+        Widget.Text_Description.SetText(Spell.GetSpellDefinition().GetLocalizedDescription(Spell.Level));
+        Widget.Widget_ItemLevel.SetLevel(Spell.Level);
+        Widget.SetRarity(Spell.Rarity);
 
-        bCompareShown = false;
+        Widget.SpellInputList.ClearListItems();
+        const bool bHasSigilSlots = int(Spell.Rarity) > 0 || !Spell.Sigils.IsEmpty();
+        if (bHasSigilSlots)
+        {
+            const FTooltipColorConfig Color = Widget.ColorOverridesByRarity.Contains(Spell.Rarity)
+                ? Widget.ColorOverridesByRarity[Spell.Rarity]
+                : Widget.DefaultColorConfig;
+
+            UTooltipSpellInfo SpellInfo = UTooltipSpellInfo();
+            SpellInfo.SpellInstance = Spell;
+            SpellInfo.BorderStyle = Color.BorderStyle_Ability;
+            SpellInfo.TextColor = Color.Color_BulletPoints;
+            SpellInfo.bHideSigilTags = false;
+            SpellInfo.bHideHeader = true;
+            SpellInfo.bHideDescription = true;
+            SpellInfo.Rarity = Spell.Rarity;
+            Widget.SpellInputList.AddItem(SpellInfo);
+        }
+
+        const ESlateVisibility SigilVisibility = bHasSigilSlots ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+        Widget.SpellInputList.SetVisibility(SigilVisibility);
+        Widget.Spacer_SpellInputList.SetVisibility(SigilVisibility);
+        Widget.InvalidateLayoutAndVolatility();
     }
 
-    private FString DescribeVisibility() const
+    private void HideBoxesFrom(int First)
     {
-        if (!IsValid(CompareWidget))
-            return "no box";
+        for (int Index = First; Index < Boxes.Num(); Index++)
+        {
+            if (!Boxes[Index].bShown)
+                continue;
 
-        const ESlateVisibility Visibility = CompareWidget.GetVisibility();
-        if (Visibility == ESlateVisibility::Collapsed)
-            return "collapsed";
-        if (Visibility == ESlateVisibility::Hidden)
-            return "hidden";
-        if (Visibility == ESlateVisibility::Visible)
-            return "visible";
-        if (Visibility == ESlateVisibility::HitTestInvisible)
-            return "shown";
-        return "shown (self)";
+            if (IsValid(Boxes[Index].Widget))
+                Boxes[Index].Widget.SetVisibility(ESlateVisibility::Collapsed);
+
+            Boxes[Index].bShown = false;
+        }
     }
 
-    // Recorded rather than logged every tick: the positioning status changes
-    // every frame the tooltip moves, and a line per frame would bury the ones
-    // that matter. The settings menu reads the current value live; the log gets
-    // it only when it changes.
+    // The settings menu reads the current value live; the log gets it only when
+    // it changes.
     private void SetStatus(const FString& NewStatus)
     {
         bStatusSettled = true;
