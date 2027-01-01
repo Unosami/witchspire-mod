@@ -134,8 +134,9 @@ workstations. Shift (move this stack) and Ctrl+Shift (move every stack) keep
 their existing meanings, and right-click's menu is untouched.
 
 ### Hot deposit — `.`
-One keypress runs the chest UI's **Store Similar** rule against every chest you
-own within range without opening any of them. It works with your bag open,
+One keypress runs the chest UI's **Store Similar** rule against every
+player-built chest within range, including ones other players built, without
+opening any of them. It works with your bag open,
 which is usually when you want it; it holds off for anything you might be
 typing into, such as the box for renaming a chest, and for the pause menu,
 workstations and the map.
